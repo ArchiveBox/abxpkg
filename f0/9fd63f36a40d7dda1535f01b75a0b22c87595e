@@ -1,0 +1,30 @@
+abxpkg/config.py
+  s_10bc94d001be49::t_78b7ea773aa699 176-182
+tests/test_binary_service.py
+  s_10bc94d001be49::t_45819bb786bebd 44,101,105
+  s_10bc94d001be49::t_2a5adb436804c8 54-58,60,64-69,74-87,93-95
+  s_10bc94d001be49::t_bd5a138266f5de 59
+  s_10bc94d001be49::t_faad1f0c715a5f 71-72
+  s_10bc94d001be49::t_83598e9bef5aa9 104,106
+  s_10bc94d001be49::t_20c3fa28d46c49 97
+  s_10bc94d001be49::t_4d06eefd99fa3f 6,22-43,45-53,61-63,70,73,88-92,96,98-100,102-103,107-110
+  s_10bc94d001be49::t_01a423d48a4660 111-112
+docs/provider-caching.md
+  s_10bc94d001be49::t_faad1f0c715a5f 29-34
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "f09fd63f36a40d7dda1535f01b75a0b22c87595e",
+  "prompts": {},
+  "sessions": {
+    "s_10bc94d001be49": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a11f62-2c55-7051-a677-585a21b42fb4",
+        "model": "gpt-6-astra"
+      },
+      "human_author": "Nick Sweeting <git@sweeting.me>"
+    }
+  }
+}
