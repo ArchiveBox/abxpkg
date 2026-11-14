@@ -1,0 +1,23 @@
+abxpkg/binprovider_node.py
+  s_cb1e5966887ec6::t_4784624fbf5c68 35,48,52,56,60
+tests/test_nodeprovider.py
+  s_cb1e5966887ec6::t_dc24c31e7efe36 57
+tests/test_pnpmprovider.py
+  s_cb1e5966887ec6::t_1e3b874bc2e97a 404-405
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "e3c20836804ad5775e204afcbf0c2140a4884d6b",
+  "prompts": {},
+  "sessions": {
+    "s_cb1e5966887ec6": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a1d8e1-723a-7502-8479-19b65068d9cc",
+        "model": "gpt-6-astra"
+      },
+      "human_author": "Nick Sweeting <git@sweeting.me>"
+    }
+  }
+}
