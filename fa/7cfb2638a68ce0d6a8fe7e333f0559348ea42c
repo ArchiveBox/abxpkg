@@ -1,0 +1,21 @@
+abxpkg/binprovider_puppeteer.py
+  s_784d0e5fa3aa29::t_93d2a7cfd31f11 538,541-552,560,562
+tests/test_puppeteerprovider.py
+  s_784d0e5fa3aa29::t_93d2a7cfd31f11 14-40
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "fa7cfb2638a68ce0d6a8fe7e333f0559348ea42c",
+  "prompts": {},
+  "sessions": {
+    "s_784d0e5fa3aa29": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a1959f-0085-7eb0-8a52-b23d37baa0e4",
+        "model": "gpt-6-astra"
+      },
+      "human_author": "Nick Sweeting <git@sweeting.me>"
+    }
+  }
+}
