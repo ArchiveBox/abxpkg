@@ -1,0 +1,26 @@
+tests/test_pnpmprovider.py
+  s_10bc94d001be49::t_63223b77ddeeb5 342
+  s_10bc94d001be49::t_fb886a32b0765d 284-341,343-355
+abxpkg/binprovider_pnpm.py
+  s_10bc94d001be49::t_4712cdb8a542c0 1278
+  s_10bc94d001be49::t_51c71596af9e08 781-782
+  s_10bc94d001be49::t_ea18fde0a93299 766-780,783-787,1183,1265,1273-1277,1279-1282
+README.md
+  s_10bc94d001be49::t_63223b77ddeeb5 997
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "b583e223c20fccd92a9919700d11c5463b1ee7f8",
+  "prompts": {},
+  "sessions": {
+    "s_10bc94d001be49": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a11f62-2c55-7051-a677-585a21b42fb4",
+        "model": "gpt-6-astra"
+      },
+      "human_author": "Nick Sweeting <git@sweeting.me>"
+    }
+  }
+}
