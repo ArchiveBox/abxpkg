@@ -1,0 +1,25 @@
+abxpkg/config.py
+  s_784d0e5fa3aa29::t_6f8972b52ce590 589-591,594-599,604-605,607-623,625-629
+abxpkg/binprovider.py
+  s_784d0e5fa3aa29::t_fb231488618b06 908,1012,1075-1077,1363-1365,1427-1428,1655-1657
+tests/test_cache_timestamp_precision.py
+  s_784d0e5fa3aa29::t_3fe7c7404e5ac5 18-21
+tests/test_pipprovider.py
+  s_784d0e5fa3aa29::t_99e9d43485f123 52
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "c4ed7d77391fcecdce37b5859af4f5b7c158bd41",
+  "prompts": {},
+  "sessions": {
+    "s_784d0e5fa3aa29": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a1959f-0085-7eb0-8a52-b23d37baa0e4",
+        "model": "gpt-6-astra"
+      },
+      "human_author": "Nick Sweeting <git@sweeting.me>"
+    }
+  }
+}
