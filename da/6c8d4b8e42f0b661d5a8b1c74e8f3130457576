@@ -1,0 +1,21 @@
+pyproject.toml
+  s_784d0e5fa3aa29::t_b96c0d23d8b646 61-62
+uv.lock
+  s_784d0e5fa3aa29::t_98dd6d438c07b7 40,50,87,90,243-251,460-474,577-585,961,969,971,1181,1184,1192,1196,1198,1420-1432
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "da6c8d4b8e42f0b661d5a8b1c74e8f3130457576",
+  "prompts": {},
+  "sessions": {
+    "s_784d0e5fa3aa29": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a1959f-0085-7eb0-8a52-b23d37baa0e4",
+        "model": "gpt-6-astra"
+      },
+      "human_author": "Nick Sweeting <git@sweeting.me>"
+    }
+  }
+}
