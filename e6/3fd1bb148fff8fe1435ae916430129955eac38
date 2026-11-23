@@ -1,0 +1,21 @@
+tests/test_env_projection_concurrency.py
+  s_55271d4b6e4f8d::t_52f3893726bc38 2,5-67
+abxpkg/binprovider.py
+  s_55271d4b6e4f8d::t_32e7d4c65ca28e 4980-4994
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "e63fd1bb148fff8fe1435ae916430129955eac38",
+  "prompts": {},
+  "sessions": {
+    "s_55271d4b6e4f8d": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a20714-61b0-7151-b14b-b9a2f252856b",
+        "model": "gpt-6-astra"
+      },
+      "human_author": "Nick Sweeting <git@sweeting.me>"
+    }
+  }
+}
