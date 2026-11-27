@@ -1,0 +1,125 @@
+tests/test_pnpmprovider.py
+  s_e992494a266dfb::t_851f81f1e943b0 209-212
+  s_e992494a266dfb::t_5ed7e027599d6e 194
+  s_e992494a266dfb::t_0e4c8d53e9f3fd 213,384,598
+abxpkg/binprovider_cargo.py
+  s_e992494a266dfb::t_67f770d162d163 124,127,368,371,414,417
+  s_e992494a266dfb::t_6f12f8fab233a5 125-126,369-370,415-416
+  s_e992494a266dfb::t_d6a93af154b5a3 88,103
+  s_e992494a266dfb::t_a7dd65b594ae39 121-123,128
+abxpkg/binprovider_deno.py
+  s_e992494a266dfb::t_0aa665c1e7259d 98
+  s_e992494a266dfb::t_6f12f8fab233a5 321-322
+  s_e992494a266dfb::t_67f770d162d163 320,323
+abxpkg/binprovider_bun.py
+  s_e992494a266dfb::t_0aa665c1e7259d 128
+  s_e992494a266dfb::t_6f12f8fab233a5 332-333,400-401
+  s_e992494a266dfb::t_67f770d162d163 331,334,399,402
+abxpkg/binprovider_pip.py
+  s_e992494a266dfb::t_6f12f8fab233a5 371-372,550-551,609-610
+  s_e992494a266dfb::t_d6a93af154b5a3 175,244
+  s_e992494a266dfb::t_0aa665c1e7259d 101
+  s_e992494a266dfb::t_67f770d162d163 370,373,549,552,608,611
+abxpkg/click_cli.py
+  s_e992494a266dfb::t_d6a93af154b5a3 1719
+abxpkg/binprovider_nix.py
+  s_e992494a266dfb::t_6f12f8fab233a5 210-211,479-480,635-636
+  s_e992494a266dfb::t_67f770d162d163 209,212,478,481,634,637
+  s_e992494a266dfb::t_d6a93af154b5a3 182
+  s_e992494a266dfb::t_a7dd65b594ae39 204-208
+abxpkg/binprovider_uv.py
+  s_e992494a266dfb::t_a7dd65b594ae39 303-305
+  s_e992494a266dfb::t_67f770d162d163 306,309,968,971,1071,1074
+  s_e992494a266dfb::t_851f81f1e943b0 565,568
+  s_e992494a266dfb::t_d6a93af154b5a3 269
+  s_e992494a266dfb::t_6f12f8fab233a5 307-308,566-567,969-970,1072-1073
+abxpkg/binprovider.py
+  s_e992494a266dfb::t_6f12f8fab233a5 1841-1844,4446-4449
+  s_e992494a266dfb::t_d6a93af154b5a3 1849,1854,2243,2366,2381,4514
+  s_e992494a266dfb::t_67f770d162d163 1840,1845,4445,4450
+abxpkg/binprovider_apt.py
+  s_e992494a266dfb::t_6f12f8fab233a5 472-473,555-556
+  s_e992494a266dfb::t_67f770d162d163 471,474,554,557
+abxpkg/binprovider_yarn.py
+  s_e992494a266dfb::t_d6a93af154b5a3 203,343,464,565
+  s_e992494a266dfb::t_67f770d162d163 443,446,544,547
+  s_e992494a266dfb::t_6f12f8fab233a5 444-445,545-546
+  s_e992494a266dfb::t_0aa665c1e7259d 139,151
+abxpkg/binprovider_chromewebstore.py
+  s_e992494a266dfb::t_851f81f1e943b0 379,382
+  s_e992494a266dfb::t_6f12f8fab233a5 380-381
+tests/test_uvprovider.py
+  s_e992494a266dfb::t_851f81f1e943b0 219-222
+  s_e992494a266dfb::t_00958897d9bfdd 223
+abxpkg/binprovider_gem.py
+  s_e992494a266dfb::t_67f770d162d163 329,332,380,383
+  s_e992494a266dfb::t_d6a93af154b5a3 95,98
+  s_e992494a266dfb::t_6f12f8fab233a5 330-331,381-382
+README.md
+  s_e992494a266dfb::t_c993d76ea987a8 373,520
+tests/test_gogetprovider.py
+  s_e992494a266dfb::t_6f12f8fab233a5 24-25
+  s_e992494a266dfb::t_822b5427425e58 23,26
+abxpkg/binprovider_ansible.py
+  s_e992494a266dfb::t_6f12f8fab233a5 311-314,430-431,461-462
+  s_e992494a266dfb::t_67f770d162d163 310,315,429,432,460,463
+abxpkg/binprovider_pnpm.py
+  s_e992494a266dfb::t_d6a93af154b5a3 564,622
+  s_e992494a266dfb::t_0aa665c1e7259d 172
+  s_e992494a266dfb::t_67f770d162d163 344-345,399,406-412,451,456,458,462-463,467,518,524,551,565,568,619,630,634,643,647,654,657,700,703,706-709,712,1215,1218,1300,1303
+  s_e992494a266dfb::t_6f12f8fab233a5 452-455,459-461,464-466,519-523,566-567,631-633,644-646,655-656,701-702,710-711,1216-1217,1301-1302
+abxpkg/binprovider_bash.py
+  s_e992494a266dfb::t_6f12f8fab233a5 206-207,254-255
+  s_e992494a266dfb::t_67f770d162d163 205,208,253,256
+abxpkg/binprovider_docker.py
+  s_e992494a266dfb::t_67f770d162d163 278,281
+  s_e992494a266dfb::t_6f12f8fab233a5 279-280
+abxpkg/binprovider_puppeteer.py
+  s_e992494a266dfb::t_67f770d162d163 1024,1027
+  s_e992494a266dfb::t_851f81f1e943b0 805,808
+  s_e992494a266dfb::t_d6a93af154b5a3 140,355,960
+  s_e992494a266dfb::t_6f12f8fab233a5 806-807,1025-1026
+abxpkg/binprovider_npm.py
+  s_e992494a266dfb::t_d6a93af154b5a3 315-316
+  s_e992494a266dfb::t_851f81f1e943b0 164,167
+  s_e992494a266dfb::t_67f770d162d163 524,527,591,594
+  s_e992494a266dfb::t_6f12f8fab233a5 165-166,525-526,592-593
+abxpkg/binprovider_pyinfra.py
+  s_e992494a266dfb::t_6f12f8fab233a5 370-371,396-397
+  s_e992494a266dfb::t_d6a93af154b5a3 273,276
+  s_e992494a266dfb::t_67f770d162d163 369,372,395,398
+abxpkg/binprovider_goget.py
+  s_e992494a266dfb::t_67f770d162d163 224,227
+  s_e992494a266dfb::t_6f12f8fab233a5 225-226
+abxpkg/binprovider_brew.py
+  s_e992494a266dfb::t_6f12f8fab233a5 428-429,556-557
+  s_e992494a266dfb::t_67f770d162d163 427,430,555,558
+tests/test_cli.py
+  s_e992494a266dfb::t_efb2fdc22f943a 2407-2423
+abxpkg/binprovider_playwright.py
+  s_e992494a266dfb::t_67f770d162d163 788,791
+  s_e992494a266dfb::t_6f12f8fab233a5 789-790
+  s_e992494a266dfb::t_d6a93af154b5a3 139,426
+tests/conftest.py
+  s_e992494a266dfb::t_146485de9343c9 882
+tests/test_binprovider.py
+  s_e992494a266dfb::t_8277a7c9540a36 402
+tests/test_installer_binary_contracts.py
+  s_e992494a266dfb::t_b8856e583bfc5b 130
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "94a4e4995e8f20fee9ca8b23663d9d5b016352e4",
+  "prompts": {},
+  "sessions": {
+    "s_e992494a266dfb": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a21b00-614e-76e3-8c96-eb0b6a9dc69d",
+        "model": "gpt-6-astra"
+      },
+      "human_author": "Nick Sweeting <git@sweeting.me>"
+    }
+  }
+}
