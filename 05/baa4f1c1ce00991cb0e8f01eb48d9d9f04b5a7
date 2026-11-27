@@ -1,0 +1,16 @@
+abxpkg/binary.py
+  h_923c208e183a7b 339-350
+abxpkg/binprovider_pip.py
+  h_923c208e183a7b 684-689,693-697
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "05baa4f1c1ce00991cb0e8f01eb48d9d9f04b5a7",
+  "prompts": {},
+  "humans": {
+    "h_923c208e183a7b": {
+      "author": "Nick Sweeting <git@sweeting.me>"
+    }
+  }
+}
