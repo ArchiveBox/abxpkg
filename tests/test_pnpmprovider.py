@@ -80,10 +80,10 @@ class TestPnpmProvider:
     @pytest.mark.parametrize(
         ("node_version", "expected_package"),
         [
-            (SemVer(24, 0, 0), "pnpm@10.19.0"),
-            (SemVer(22, 13, 0), "pnpm@10.19.0"),
-            (SemVer(22, 12, 0), "pnpm@10.19.0"),
-            (SemVer(18, 12, 0), "pnpm@10.19.0"),
+            (SemVer(24, 0, 0), "pnpm@10.34.9"),
+            (SemVer(22, 13, 0), "pnpm@10.34.9"),
+            (SemVer(22, 12, 0), "pnpm@10.34.9"),
+            (SemVer(18, 12, 0), "pnpm@10.34.9"),
             (SemVer(18, 11, 0), "pnpm@8"),
             (SemVer(16, 14, 0), "pnpm@8"),
             (SemVer(14, 6, 0), "pnpm@7"),
