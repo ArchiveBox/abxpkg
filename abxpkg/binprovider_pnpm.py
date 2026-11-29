@@ -451,7 +451,7 @@ class PnpmProvider(BinProvider):
         """Select the newest pnpm major supported by the discovered Node runtime."""
         version = tuple(node_version) if node_version is not None else None
         if version is None or version >= (18, 12, 0):
-            return "pnpm@10.19.0"
+            return "pnpm@10.34.9"
         if version >= (16, 14, 0):
             return "pnpm@8"
         if version >= (14, 6, 0):
