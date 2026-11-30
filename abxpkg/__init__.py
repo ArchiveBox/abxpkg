@@ -24,6 +24,7 @@ _PROVIDER_CLASS_NAMES_BY_NAME_CACHE = None
 _PROVIDER_CLASS_LITERAL_FIELDS_BY_NAME_CACHE = None
 _PROVIDER_NAMES_BY_INSTALLER_BIN_CACHE = None
 _ALL_PUBLIC_EXPORT_NAMES_CACHE = None
+_PUBLIC_NAMES_BY_MODULE_CACHE: dict[str, tuple[str, ...]] = {}
 
 _CORE_EXPORT_MODULES = (
     "base_types",
@@ -112,6 +113,8 @@ def _provider_module_names() -> tuple[str, ...]:
 
 
 def _public_names_in_module(module_name: str) -> tuple[str, ...]:
+    if module_name in _PUBLIC_NAMES_BY_MODULE_CACHE:
+        return _PUBLIC_NAMES_BY_MODULE_CACHE[module_name]
     names: list[str] = []
     try:
         with open(_module_path(module_name), encoding="utf-8") as source_file:
@@ -131,7 +134,9 @@ def _public_names_in_module(module_name: str) -> tuple[str, ...]:
                     names.append(name)
     except OSError:
         return ()
-    return tuple(dict.fromkeys(names))
+    result = tuple(dict.fromkeys(names))
+    _PUBLIC_NAMES_BY_MODULE_CACHE[module_name] = result
+    return result
 
 
 def _export_modules_by_name() -> dict[str, str]:
@@ -153,7 +158,20 @@ def _import_module(module_name: str):
 
 
 def _load_export(name: str):
-    module_name = _export_modules_by_name().get(name)
+    # Core types are used by hosts that never instantiate a package provider.
+    # Preserve export precedence while avoiding scans of every provider source
+    # just to import BinaryOverrides, SemVer, or Binary. A complete registry is
+    # still discovered for provider exports and wildcard/introspection users.
+    module_name = next(
+        (
+            module
+            for module in _CORE_EXPORT_MODULES
+            if name in _public_names_in_module(module)
+        ),
+        None,
+    )
+    if module_name is None:
+        module_name = _export_modules_by_name().get(name)
     if module_name is None:
         raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
     value = getattr(_import_module(module_name), name)
@@ -431,7 +449,9 @@ def __getattr__(name: str) -> Any:
         value = _COMPUTED_EXPORTS[name]()
         globals()[name] = value
         return value
-    if name in _provider_class_names_by_name():
+    # Singleton names are derived by lowercasing the provider class name.
+    # Type imports cannot be singletons and need no provider discovery.
+    if name.islower() and name in _provider_class_names_by_name():
         if name not in _provider_singletons:
             _provider_singletons[name] = _provider_class_by_name()[name]()
         return _provider_singletons[name]
