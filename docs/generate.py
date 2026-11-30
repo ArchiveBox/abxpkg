@@ -814,6 +814,11 @@ def render_site(output_dir: Path, template_name: str) -> Path:
     index_path = output_dir / "index.html"
     index_path.write_text(html + "\n", encoding="utf-8")
     copy_assets(output_dir)
+    shutil.copytree(
+        SITE_DIR / "playground",
+        output_dir / "playground",
+        dirs_exist_ok=True,
+    )
     (output_dir / "CNAME").write_text(
         (SITE_DIR / "CNAME").read_text(),
         encoding="utf-8",

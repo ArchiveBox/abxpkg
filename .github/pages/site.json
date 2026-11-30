@@ -2,6 +2,7 @@
   "name": "Package Manager",
   "url": "https://abxpkg.archivebox.io/",
   "pages": [
-    "index.html"
+    "index.html",
+    "playground/index.html"
   ]
 }

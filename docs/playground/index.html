@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Package playground · abxpkg</title>
+  <meta name="description" content="Try Docker, Homebrew, Python and npm packages in a browser VM with Unkernel and Kido.">
+  <link rel="canonical" href="https://abxpkg.archivebox.io/playground/">
+  <meta property="og:image" content="https://abxpkg.archivebox.io/assets/social-card.png">
+  <link rel="icon" href="../assets/favicon.ico">
+  <link rel="stylesheet" href="playground.css">
+  <script src="playground.js" defer></script>
+</head>
+<body>
+  <!-- ARCHIVEBOX:HEADER -->
+  <main id="playground">
+    <div class="heading">
+      <div><h1>Package playground</h1><p>Choose a package. Copy its command. Try it in the terminal.</p></div>
+      <a class="source" id="engine-link" href="https://unkernel.dev/" target="_blank" rel="noopener noreferrer">Unkernel ↗</a>
+    </div>
+    <div class="controls">
+      <div class="tabs" role="tablist" aria-label="Package manager">
+        <button role="tab" id="tab-docker" aria-controls="package-panel" aria-selected="true" data-provider="docker">Docker</button>
+        <button role="tab" id="tab-brew" aria-controls="package-panel" aria-selected="false" tabindex="-1" data-provider="brew">Homebrew</button>
+        <button role="tab" id="tab-pip" aria-controls="package-panel" aria-selected="false" tabindex="-1" data-provider="pip">pip</button>
+        <button role="tab" id="tab-npm" aria-controls="package-panel" aria-selected="false" tabindex="-1" data-provider="npm">npm</button>
+      </div>
+      <div class="platform"><label for="platform">System</label><select id="platform"><option value="linux">Linux · Unkernel</option><option value="mac">Darwin · Kido</option></select></div>
+    </div>
+    <div id="package-panel" role="tabpanel" aria-labelledby="tab-docker">
+      <form id="package-form">
+        <div class="package-field">
+          <label for="package">Docker image</label>
+          <input id="package" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="suggestions" autocomplete="off" spellcheck="false" placeholder="Search packages…" value="hello-world" required maxlength="240">
+          <ul id="suggestions" role="listbox" aria-label="Packages" hidden></ul>
+        </div>
+        <button class="primary" type="submit" id="copy">Copy command</button>
+        <button type="button" id="start">Start VM</button>
+      </form>
+      <div class="command-row"><code id="command"></code><span id="status" role="status" aria-live="polite"></span></div>
+    </div>
+    <section class="vm" aria-label="Virtual machine">
+      <div class="vm-toolbar"><span id="vm-title">Linux · arm64</span><div><a id="open-vm" href="https://unkernel.dev/?distro=debian" target="_blank" rel="noopener noreferrer">Open VM ↗</a><button type="button" id="stop" hidden>Stop VM</button><button type="button" id="fullscreen">Full screen</button></div></div>
+      <div id="vm-container">
+        <div id="empty"><div class="terminal-icon" aria-hidden="true">&gt;_</div><h2>Interactive terminal</h2><p id="empty-copy">Start a Linux VM to try your package.</p><button class="primary" type="button" id="boot">Start VM</button></div>
+      </div>
+    </section>
+    <noscript><p>Open <a href="https://unkernel.dev/">Unkernel</a> for Linux or <a href="https://play.kido.sh/">Kido</a> for Darwin.</p></noscript>
+  </main>
+  <!-- ARCHIVEBOX:FOOTER-START -->
+  <!-- ARCHIVEBOX:FOOTER-END -->
+</body>
+</html>
