@@ -1,0 +1,70 @@
+docs/vm/build.mjs
+  s_a41e5666b2cb9e::t_c7b239eaeb531c 58-67,70-98,102-103,112-113
+  s_a41e5666b2cb9e::t_342d77db8942fb 107
+  s_a41e5666b2cb9e::t_91a58bd11af663 1-57,101,104-106,108-111,114-116,118
+  s_a41e5666b2cb9e::t_cb062de1d00da9 100
+  s_a41e5666b2cb9e::t_f58220c81fce74 68-69,99,117
+docs/vm/worker.js
+  s_a41e5666b2cb9e::t_89236a7cd93b7d 27-28
+  s_a41e5666b2cb9e::t_342d77db8942fb 9
+  s_a41e5666b2cb9e::t_c7b239eaeb531c 6,16,20,23-26,29-30
+  s_a41e5666b2cb9e::t_91a58bd11af663 1-5,7-8,10-15,17-19,21-22,31-32
+docs/vm/terminal.css
+  s_a41e5666b2cb9e::t_eeb62ced63f8ed 1-13
+.github/pages/verify.py
+  s_a41e5666b2cb9e::t_f8e8ba8f699829 109-110
+  s_a41e5666b2cb9e::t_7328bdbb45e5f2 6,12,17,83-92,94-108
+  s_d49f6a1e470656::t_eb08ce077fab92 93
+docs/index.html.j2
+  s_a41e5666b2cb9e::t_14a3fe26f5686d 45-48,834-836,1321-1325
+docs/vm/Dockerfile
+  s_a41e5666b2cb9e::t_843779537908cc 27,31,42
+  s_a41e5666b2cb9e::t_75b5dee72da596 1-26,28-29,32-41,43-50,56,58-63
+  s_a41e5666b2cb9e::t_33ed306d78cf0a 51-55
+  s_a41e5666b2cb9e::t_1fb918e005d884 57
+  s_a41e5666b2cb9e::t_1234e2dd041d39 30
+.github/workflows/deploy-pages.yml
+  s_a41e5666b2cb9e::t_10fba376b0de6a 25-27,58-74,80
+.gitignore
+  s_a41e5666b2cb9e::t_4f49b340a5da8c 20-21
+docs/generate.py
+  s_a41e5666b2cb9e::t_765ea9e4edebbf 822-824
+docs/playground/index.html
+  s_a41e5666b2cb9e::t_1723851cb7013a 42,44
+docs/playground/playground.js
+  s_a41e5666b2cb9e::t_06202e9f51c685 148,155,185,236
+docs/vm/Dockerfile.dockerignore
+  s_a41e5666b2cb9e::t_d977b050f8df5a 1-7
+docs/vm/index.html
+  s_a41e5666b2cb9e::t_44d15a1c033051 1-15
+docs/vm/package-lock.json
+  s_a41e5666b2cb9e::t_05d1bfa702032d 1-41
+docs/vm/package.json
+  s_a41e5666b2cb9e::t_8c25f44f44ea44 1-6
+docs/vm/terminal.js
+  s_a41e5666b2cb9e::t_4e54eaa87e8c44 1-52
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "6add236d4f6f24839132fdc61fab6f9deff15b1f",
+  "prompts": {},
+  "sessions": {
+    "s_a41e5666b2cb9e": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a22c04-5939-7053-ab90-939dc07308de",
+        "model": "gpt-6-astra"
+      },
+      "human_author": "Nick Sweeting <git@sweeting.me>"
+    },
+    "s_d49f6a1e470656": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a22b26-a38f-7033-8011-94b00e87fe19",
+        "model": "gpt-6-astra"
+      },
+      "human_author": "Nick Sweeting <git@sweeting.me>"
+    }
+  }
+}
