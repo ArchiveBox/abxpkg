@@ -3,17 +3,18 @@
 import argparse
 import json
 from functools import partial
-from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from http.server import ThreadingHTTPServer
 from pathlib import Path
 from threading import Thread
 from urllib.parse import urljoin, urlsplit
 
 from playwright.sync_api import expect, sync_playwright
+from RangeHTTPServer import RangeRequestHandler
 
 HERE = Path(__file__).resolve().parent
 
 
-class Handler(SimpleHTTPRequestHandler):
+class Handler(RangeRequestHandler):
     def handle(self):
         # Browser navigation can cancel an in-flight lazy image response.
         try:
@@ -79,6 +80,34 @@ def verify(output, evidence):
                 for width in [1716, 2560, 390, 510]:
                     page.set_viewport_size({"width": width, "height": 900})
                     page.goto(f"{origin}/{route}", wait_until="domcontentloaded")
+                    if not route:
+                        # Read the real guest's output, then exercise its interactive
+                        # shell. A loaded iframe alone does not establish a working VM.
+                        guest = page.frame_locator(".hero-vm iframe")
+                        expect(guest.locator("#status")).to_have_text(
+                            "Linux · arm64",
+                            timeout=120000,
+                        )
+                        expect(
+                            guest.locator(".xterm-accessibility-tree"),
+                        ).to_contain_text("PyinfraProvider", timeout=60000)
+                        terminal = guest.locator(".xterm-helper-textarea")
+                        terminal.focus()
+                        terminal.press_sequentially(
+                            'python -c "print(6 * 7)"',
+                            delay=30,
+                        )
+                        terminal.press("Enter")
+                        expect(
+                            guest.locator(".xterm-accessibility-tree"),
+                        ).to_contain_text("42", timeout=30000)
+                    if route == "playground/":
+                        expect(page.locator("#vm-container iframe")).to_have_count(1)
+                        expect(
+                            page.get_by_role("button", name="Start VM", exact=True),
+                        ).to_have_count(0)
+                    # Focusing the guest terminal can scroll its parent frame.
+                    page.evaluate("scrollTo({top: 0, behavior: 'instant'})")
                     header = page.locator(".abx-header")
                     expect(header).to_have_count(1)
                     expect(header).to_be_visible()

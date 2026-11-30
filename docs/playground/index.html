@@ -35,14 +35,13 @@
           <ul id="suggestions" role="listbox" aria-label="Packages" hidden></ul>
         </div>
         <button class="primary" type="submit" id="copy">Copy command</button>
-        <button type="button" id="start">Start VM</button>
       </form>
       <div class="command-row"><code id="command"></code><span id="status" role="status" aria-live="polite"></span></div>
     </div>
     <section class="vm" aria-label="Virtual machine">
-      <div class="vm-toolbar"><span id="vm-title">Linux · arm64</span><div><a id="open-vm" href="https://unkernel.dev/?distro=debian" target="_blank" rel="noopener noreferrer">Open VM ↗</a><button type="button" id="stop" hidden>Stop VM</button><button type="button" id="fullscreen">Full screen</button></div></div>
+      <div class="vm-toolbar"><span id="vm-title">Linux · arm64</span><div><a id="open-vm" href="https://unkernel.dev/?distro=debian" target="_blank" rel="noopener noreferrer">Open VM ↗</a><button type="button" id="restart">Restart VM</button><button type="button" id="fullscreen">Full screen</button></div></div>
       <div id="vm-container">
-        <div id="empty"><div class="terminal-icon" aria-hidden="true">&gt;_</div><h2>Interactive terminal</h2><p id="empty-copy">Start a Linux VM to try your package.</p><button class="primary" type="button" id="boot">Start VM</button></div>
+        <div id="empty"><p id="empty-copy" role="status">Starting Linux…</p></div>
       </div>
     </section>
     <noscript><p>Open <a href="https://unkernel.dev/">Unkernel</a> for Linux or <a href="https://play.kido.sh/">Kido</a> for Darwin.</p></noscript>

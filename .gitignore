@@ -17,3 +17,5 @@ venv/
 tmp/
 
 /_site/
+
+/docs/vm/node_modules/

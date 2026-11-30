@@ -145,15 +145,14 @@ function changeSystem() {
   $('engine-link').href = engine.home;
   $('open-vm').href = engine.url;
   $('vm-title').textContent = engine.title;
-  $('empty-copy').textContent = `Start a ${platform === 'linux' ? 'Linux' : 'Darwin'} VM to try your package.`;
+  $('empty-copy').textContent = `Starting ${platform === 'linux' ? 'Linux' : 'Darwin'}…`;
   // Keep both guests mounted when changing tabs so installed packages and running
   // commands survive a round trip between Linux and Darwin.
   frames.forEach((frame, key) => { frame.hidden = key !== platform; });
   $('empty').hidden = frames.has(platform);
-  $('stop').hidden = !frames.has(platform);
-  $('start').textContent = frames.has(platform) ? 'Focus VM' : 'Start VM';
   $('status').textContent = '';
   updateCommand();
+  start();
 }
 function selectProvider(next) {
   values[provider] = $('package').value;
@@ -183,9 +182,8 @@ function start() {
     frame.allowFullscreen = true;
     $('vm-container').append(frame);
     frames.set(platform, frame);
-    changeSystem();
+    $('empty').hidden = true;
   }
-  frames.get(platform).focus();
 }
 document.querySelectorAll('[role="tab"]').forEach((tab, index, tabs) => {
   tab.addEventListener('click', () => selectProvider(tab.dataset.provider));
@@ -235,9 +233,7 @@ $('package-form').addEventListener('submit', async (event) => {
     $('status').textContent = 'Copy the selected command, then paste into the VM terminal.';
   }
 });
-$('start').addEventListener('click', start);
-$('boot').addEventListener('click', start);
-$('stop').addEventListener('click', () => {
+$('restart').addEventListener('click', () => {
   frames.get(platform)?.remove();
   frames.delete(platform);
   changeSystem();

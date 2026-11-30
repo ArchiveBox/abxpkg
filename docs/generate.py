@@ -819,6 +819,9 @@ def render_site(output_dir: Path, template_name: str) -> Path:
         output_dir / "playground",
         dirs_exist_ok=True,
     )
+    (output_dir / "vm").mkdir(exist_ok=True)
+    for asset in ["index.html", "terminal.css", "terminal.js", "worker.js"]:
+        shutil.copy2(SITE_DIR / "vm" / asset, output_dir / "vm" / asset)
     (output_dir / "CNAME").write_text(
         (SITE_DIR / "CNAME").read_text(),
         encoding="utf-8",

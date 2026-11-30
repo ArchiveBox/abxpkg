@@ -1,0 +1,118 @@
+import { cp, copyFile, mkdir, readFile, writeFile, stat } from 'node:fs/promises';
+import { createReadStream } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { spawnSync } from 'node:child_process';
+import { tmpdir } from 'node:os';
+import { resolve, dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { gzipSync } from 'node:zlib';
+import { BaseDisk, FileBase, createKernel, decodeSnapshot, encodeSnapshot, fetchDistro, fetchRoutes } from 'unkernel';
+
+const here = dirname(fileURLToPath(import.meta.url));
+const root = resolve(here, '../..');
+const output = resolve(process.argv[2] || join(root, '_site/vm'));
+const cache = resolve(process.env.ABXPKG_VM_BUILD_DIR || join(tmpdir(), 'abxpkg-vm-build'));
+await mkdir(output, { recursive: true });
+await mkdir(cache, { recursive: true });
+const distro = await fetchDistro('debian');
+await copyFile(distro, join(cache, 'debian.erofs'));
+// A native Docker build prepares the actual guest filesystem. Keep the large
+// artifacts outside the checkout; Pages receives them only as build outputs.
+if (process.env.ABXPKG_VM_SKIP_IMAGE_BUILD !== '1') {
+  const result = spawnSync('docker', ['buildx', 'build', '--platform', 'linux/arm64',
+    '--file', join(here, 'Dockerfile'), '--build-context', `distro=${cache}`,
+    '--output', `type=local,dest=${join(cache, 'image')}`, root], { stdio: 'inherit' });
+  if (result.status !== 0) throw new Error('VM image build failed');
+}
+const image = join(cache, 'image/abxpkg.erofs');
+const hash = createHash('sha256');
+for await (const chunk of createReadStream(image)) hash.update(chunk);
+const digest = hash.digest('hex');
+await copyFile(image, join(output, `abxpkg-${digest}.erofs`));
+await cp(join(here, 'node_modules/unkernel/dist'), join(output, 'unkernel'), { recursive: true });
+await copyFile(join(here, 'node_modules/@xterm/xterm/lib/xterm.mjs'), join(output, 'xterm.mjs'));
+await copyFile(join(here, 'node_modules/@xterm/xterm/css/xterm.css'), join(output, 'xterm.css'));
+await copyFile(join(here, 'node_modules/@xterm/addon-fit/lib/addon-fit.mjs'), join(output, 'addon-fit.mjs'));
+for (const [name, path] of Object.entries({ unkernel: 'unkernel/LICENSE', 'unkernel-sdk': 'unkernel/LICENSE-MIT', xterm: '@xterm/xterm/LICENSE', 'xterm-fit': '@xterm/addon-fit/LICENSE' })) {
+  await copyFile(join(here, 'node_modules', path), join(output, `${name}.LICENSE`));
+}
+// Match the browser's devices when saving: the same network MAC and read-only
+// distro identity are required by Unkernel's snapshot validation.
+const network = () => fetchRoutes(undefined, { 'deb.debian.org': 'https://mirror.unkernel.dev/deb' });
+// Filesystem mtimes and HTTP validators cannot be compared across hosts. The
+// immutable, content-addressed image uses the same SHA-256 identity on both;
+// Unkernel also checks its filesystem UUID, header, size and generation.
+const base = new FileBase(image);
+base.identity = `sha256:${digest}`;
+const disk = new BaseDisk(base);
+const vm = await createKernel({ distro: disk, memoryMiB: 1024, net: network() });
+vm.onOutput((bytes) => process.stdout.write(bytes));
+try {
+  const help = await vm.exec('/opt/venv/bin/abxpkg', ['help']);
+  if (help.exitCode !== 0 || !help.stdout.includes('install')) throw new Error(`Guest CLI failed: ${help.stderr}`);
+  const providers = await vm.exec('/opt/venv/bin/python', ['-c', 'import abxpkg; print(",".join(p().name for p in abxpkg.ALL_PROVIDERS))']);
+  if (providers.exitCode !== 0) throw new Error(providers.stderr);
+  console.log('Installed providers:', providers.stdout.trim());
+  const tools = await vm.exec('/bin/bash', ['--login', '-c', 'for tool in abxpkg pip uv apt-get brew npm node pnpm yarn bun deno cargo go gem nix docker playwright browsers pyinfra ansible; do command -v "$tool" || exit 1; done']);
+  if (tools.exitCode !== 0) throw new Error(`Missing guest tool: ${tools.stdout} ${tools.stderr}`);
+  // Preserve a real, completed terminal session. Unkernel's detachable PTY
+  // replays its own output after restore, including history and the live prompt.
+  const shell = await vm.spawn('/bin/bash', ['--noprofile', '--norc'], {
+    detachable: true, cols: 120, rows: 40,
+    env: {
+      PS1: '\\[\\e]133;A\\a\\]$ ',
+      PROMPT_COMMAND: `printf '\\033]133;D;%s\\007' "$?"`,
+      PATH: '/opt/venv/bin:/home/linuxbrew/.linuxbrew/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin',
+      HOMEBREW_NO_AUTO_UPDATE: '1', HOMEBREW_NO_ANALYTICS: '1',
+      COREPACK_HOME: '/usr/local/share/corepack',
+      // Playwright's real cold start takes ~27 s under guest emulation.
+      ABXPKG_VERSION_TIMEOUT: '60', ABXPKG_BINPROVIDERS: providers.stdout.trim(),
+    },
+  });
+  if (!shell.sessionId) throw new Error('Guest does not support detachable terminals');
+  const commands = ['abxpkg help', 'abxpkg version'];
+  let transcript = '', pending = '', status = 0;
+  const decoder = new TextDecoder();
+  let finish, fail;
+  const complete = new Promise((resolve, reject) => { finish = resolve; fail = reject; });
+  const outputStream = shell.output.pipeTo(new WritableStream({ async write(bytes) {
+    process.stdout.write(bytes);
+    const text = decoder.decode(bytes, { stream: true });
+    transcript += text;
+    pending += text;
+    // Standard shell-integration markers avoid sending input before Bash is
+    // ready, and carry each command's actual exit code without visible clutter.
+    const markers = [...pending.matchAll(/\x1b\]133;([AD])(?:;(\d+))?\x07/g)];
+    for (const marker of markers) {
+      if (marker[1] === 'D') status = Number(marker[2]);
+      else {
+        if (status !== 0) throw new Error(`Startup command exited ${status}`);
+        const command = commands.shift();
+        if (command) await shell.write(`${command}\n`);
+        else finish();
+      }
+    }
+    const last = markers.at(-1);
+    pending = last ? pending.slice(last.index + last[0].length) : pending.slice(-32);
+  } })).catch(fail);
+  await complete;
+  if (!transcript.includes('PyinfraProvider')) throw new Error('Incomplete version report');
+  if (transcript.includes('❌')) throw new Error('A provider could not run; see the guest version report');
+  const snapshot = await vm.snapshot({ stop: true });
+  await outputStream;
+  if (snapshot.ttys?.length !== 1) throw new Error('Snapshot lost the terminal');
+  const bytes = gzipSync(encodeSnapshot(snapshot));
+  // Reserve room for the SDK and the rest of the site below Pages' 1 GB limit.
+  if ((await stat(image)).size + bytes.length > 950_000_000) throw new Error('VM exceeds the GitHub Pages size budget');
+  await writeFile(join(output, `abxpkg-${digest}.snap.gz`), bytes);
+  console.log(`Snapshot: ${(bytes.length / 1048576).toFixed(1)} MiB; filesystem: ${((await stat(image)).size / 1048576).toFixed(1)} MiB`);
+  // A successful save alone does not prove that a visitor can resume it.
+  const restored = await createKernel({ distro: disk, restore: decodeSnapshot(encodeSnapshot(snapshot)), net: network() });
+  try {
+    const terminal = await restored.attach(snapshot.ttys[0]);
+    terminal.output.pipeTo(new WritableStream({ write() {} }));
+    const result = await restored.exec('/opt/venv/bin/abxpkg', ['--help']);
+    if (result.exitCode !== 0 || !result.stdout.includes('install')) throw new Error('Restored CLI failed');
+  } finally { restored.stop(); }
+  await writeFile(join(output, 'worker.js'), (await readFile(join(here, 'worker.js'), 'utf8')).replaceAll('__IMAGE_SHA256__', digest));
+} finally { vm.stop(); base.close(); }
