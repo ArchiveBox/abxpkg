@@ -1,0 +1,23 @@
+.github/pages/verify.py
+  s_a41e5666b2cb9e::t_9331b36d203f58 86-88
+tests/test_pnpmprovider.py
+  s_a41e5666b2cb9e::t_0c2388caf381bf 402-408
+abxpkg/binprovider_pnpm.py
+  s_a41e5666b2cb9e::t_d21276fb813db6 277-286,293
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "87522c8d27ae73da79e52a7f33e4273afb63ba5a",
+  "prompts": {},
+  "sessions": {
+    "s_a41e5666b2cb9e": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a22c04-5939-7053-ab90-939dc07308de",
+        "model": "gpt-6-astra"
+      },
+      "human_author": "Nick Sweeting <git@sweeting.me>"
+    }
+  }
+}
