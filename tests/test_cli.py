@@ -8,6 +8,7 @@ from .conftest import (
 )
 
 import json
+import cProfile
 import os
 import shlex
 import shutil
@@ -2442,6 +2443,46 @@ def test_env_without_binary_names_does_not_bootstrap_providers(test_machine):
         timeout=300,
     )
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+@pytest.mark.parametrize("provider_name", ("npm", "pnpm", "yarn", "gem"))
+def test_env_reuses_validated_installer_without_running_version_commands(
+    tmp_path,
+    test_machine,
+    provider_name,
+):
+    test_machine.require_tool(provider_name)
+    runner = CliRunner()
+    args = ["env", "--json"]
+    env = {
+        "ABXPKG_LIB_DIR": str(tmp_path),
+        "ABXPKG_BINPROVIDERS": provider_name,
+        "ABXPKG_NO_CACHE": "0",
+    }
+    cold = runner.invoke(cli_module.cli, args, env=env)
+    assert cold.exit_code == 0, cold.output
+    profiler = cProfile.Profile()
+    warm = profiler.runcall(runner.invoke, cli_module.cli, args, env=env)
+    assert warm.exit_code == 0, warm.output
+    assert json.loads(warm.stdout) == json.loads(cold.stdout)
+    assert not any(
+        entry.code is subprocess.Popen.__init__.__code__
+        for entry in profiler.getstats()
+    ), "Exporting an unchanged environment should reuse validated installer metadata"
+
+    # --no-cache must still perform real discovery, even after a warm export.
+    profiler = cProfile.Profile()
+    fresh = profiler.runcall(
+        runner.invoke,
+        cli_module.cli,
+        args,
+        env={**env, "ABXPKG_NO_CACHE": "1"},
+    )
+    assert fresh.exit_code == 0, fresh.output
+    assert any(
+        entry.code is subprocess.Popen.__init__.__code__
+        for entry in profiler.getstats()
+    )
 
 
 def test_build_command_exec_env_without_names_includes_installers_and_cached_binaries(

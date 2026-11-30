@@ -101,6 +101,16 @@ def verify(output, evidence):
                         expect(
                             guest.locator(".xterm-accessibility-tree"),
                         ).to_contain_text("42", timeout=30000)
+                        if width == 1716:
+                            # Exercise the reported slow command in the actual
+                            # restored guest, including its completion status.
+                            terminal.press_sequentially(
+                                "abxpkg env; printf '\\nENV_EXIT=%s\\n' \"$?\"",
+                            )
+                            terminal.press("Enter")
+                            expect(
+                                guest.locator(".xterm-accessibility-tree"),
+                            ).to_contain_text("ENV_EXIT=0", timeout=30000)
                     if route == "playground/":
                         expect(page.locator("#vm-container iframe")).to_have_count(1)
                         expect(

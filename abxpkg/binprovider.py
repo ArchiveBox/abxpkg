@@ -717,15 +717,20 @@ class BinProvider(BaseModel):
         return True
 
     @staticmethod
-    def _provider_cache_fields(provider: "BinProvider | None") -> dict[str, str]:
+    def _provider_cache_fields(provider: "BinProvider | None") -> dict[str, str | None]:
         if provider is None:
             return {}
-        fields: dict[str, str] = {"resolved_provider_name": provider.name}
-        if provider.install_root is not None:
-            fields["resolved_provider_install_root"] = str(provider.install_root)
-        if provider.bin_dir is not None:
-            fields["resolved_provider_bin_dir"] = str(provider.bin_dir)
-        return fields
+        # None means ambient/global discovery, not the provider's default
+        # managed root. Omitting it changes ownership and PATH on cache reads.
+        return {
+            "resolved_provider_name": provider.name,
+            "resolved_provider_install_root": str(provider.install_root)
+            if provider.install_root is not None
+            else None,
+            "resolved_provider_bin_dir": str(provider.bin_dir)
+            if provider.bin_dir is not None
+            else None,
+        }
 
     def _resolved_provider_from_cache_record(
         self,
@@ -750,9 +755,16 @@ class BinProvider(BaseModel):
         resolved_install_root = cached_record.get("resolved_provider_install_root")
         if isinstance(resolved_install_root, str) and resolved_install_root:
             provider_config["install_root"] = Path(resolved_install_root)
+        elif (
+            "resolved_provider_install_root" in cached_record
+            and resolved_install_root is None
+        ):
+            provider_config["install_root"] = None
         resolved_bin_dir = cached_record.get("resolved_provider_bin_dir")
         if isinstance(resolved_bin_dir, str) and resolved_bin_dir:
             provider_config["bin_dir"] = Path(resolved_bin_dir)
+        elif "resolved_provider_bin_dir" in cached_record and resolved_bin_dir is None:
+            provider_config["bin_dir"] = None
         if not provider_config:
             return base_provider
         return provider_class.model_validate(
@@ -1052,6 +1064,13 @@ class BinProvider(BaseModel):
             cache.pop(cached_record_key or cache_key, None)
             save_derived_cache(derived_env_path, cache)
             return None
+        if cache_kind == "dependency" and not {
+            "resolved_provider_install_root",
+            "resolved_provider_bin_dir",
+        }.issubset(cached_record):
+            # Older records omitted explicit None roots. Their owner could be
+            # either ambient or managed, so rediscover instead of guessing.
+            return None
         if self.cached_binary_options_mismatch(
             bin_name,
             cached_record,
@@ -1059,7 +1078,16 @@ class BinProvider(BaseModel):
             cache_context_hash=cache_context_hash,
         ):
             return None
-        if self.cached_binary_state_mismatch(bin_name, cached_record):
+        # A dependency is installed by its resolved provider. For example,
+        # pnpm's host installer is not a package inside pnpm's node_modules;
+        # checking that directory rejects valid dependency caches on every
+        # invocation. Keep state validation, but ask the actual owner.
+        state_provider = (
+            self._resolved_provider_from_cache_record(cached_record)
+            if cache_kind == "dependency" and resolved_provider_name != self.name
+            else self
+        )
+        if state_provider.cached_binary_state_mismatch(bin_name, cached_record):
             cache.pop(cached_record_key or cache_key, None)
             save_derived_cache(derived_env_path, cache)
             return None

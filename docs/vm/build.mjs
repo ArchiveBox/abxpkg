@@ -57,9 +57,7 @@ try {
   if (tools.exitCode !== 0) throw new Error(`Missing guest tool: ${tools.stdout} ${tools.stderr}`);
   // Preserve a real, completed terminal session. Unkernel's detachable PTY
   // replays its own output after restore, including history and the live prompt.
-  const shell = await vm.spawn('/bin/bash', ['--noprofile', '--norc'], {
-    detachable: true, cols: 120, rows: 40,
-    env: {
+  const env = {
       PS1: '\\[\\e]133;A\\a\\]$ ',
       PROMPT_COMMAND: `printf '\\033]133;D;%s\\007' "$?"`,
       PATH: '/opt/venv/bin:/home/linuxbrew/.linuxbrew/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin',
@@ -67,7 +65,10 @@ try {
       COREPACK_HOME: '/usr/local/share/corepack',
       // Playwright's real cold start takes ~27 s under guest emulation.
       ABXPKG_VERSION_TIMEOUT: '60', ABXPKG_BINPROVIDERS: providers.stdout.trim(),
-    },
+  };
+  const shell = await vm.spawn('/bin/bash', ['--noprofile', '--norc'], {
+    detachable: true, cols: 120, rows: 40,
+    env,
   });
   if (!shell.sessionId) throw new Error('Guest does not support detachable terminals');
   const commands = ['abxpkg help', 'abxpkg version'];
@@ -98,6 +99,12 @@ try {
   await complete;
   if (!transcript.includes('PyinfraProvider')) throw new Error('Incomplete version report');
   if (transcript.includes('❌')) throw new Error('A provider could not run; see the guest version report');
+  // Complete provider initialization before freezing a prebooted environment.
+  // This uses the same CLI/cache path as native users; the shell's saved
+  // help/version transcript stays untouched by this separate verification.
+  const initialized = await vm.exec('/opt/venv/bin/abxpkg', ['env'], { env });
+  if (initialized.exitCode !== 0 || !initialized.stdout.includes('GOPATH=')) throw new Error(`Guest environment failed: ${initialized.stderr}`);
+  await writeFile(join(output, `abxpkg-${digest}.ansi`), transcript);
   const snapshot = await vm.snapshot({ stop: true });
   await outputStream;
   if (snapshot.ttys?.length !== 1) throw new Error('Snapshot lost the terminal');
@@ -114,5 +121,7 @@ try {
     const result = await restored.exec('/opt/venv/bin/abxpkg', ['--help']);
     if (result.exitCode !== 0 || !result.stdout.includes('install')) throw new Error('Restored CLI failed');
   } finally { restored.stop(); }
-  await writeFile(join(output, 'worker.js'), (await readFile(join(here, 'worker.js'), 'utf8')).replaceAll('__IMAGE_SHA256__', digest));
+  for (const name of ['worker.js', 'terminal.js']) {
+    await writeFile(join(output, name), (await readFile(join(here, name), 'utf8')).replaceAll('__IMAGE_SHA256__', digest));
+  }
 } finally { vm.stop(); base.close(); }

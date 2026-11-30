@@ -453,6 +453,20 @@ class TestEnvProvider:
         assert installer.loaded_abspath is not None
         assert installer.loaded_version is not None
         assert installer.loaded_euid is not None
+
+    def test_cached_installer_preserves_ambient_provider_roots(self, tmp_path):
+        provider = EnvProvider(install_root=tmp_path)
+        provider.setup_PATH()
+        installer = provider.INSTALLER_BINARY()
+        assert installer.loaded_binprovider is not None
+        assert installer.loaded_binprovider.install_root is None
+        assert installer.loaded_binprovider.bin_dir is None
+        cached = EnvProvider(install_root=tmp_path).load_cached_binary_by_name("which")
+        assert cached is not None and cached.loaded_binprovider is not None
+        assert cached.loaded_abspath == installer.loaded_abspath
+        assert cached.loaded_version == installer.loaded_version
+        assert cached.loaded_binprovider.install_root is None
+        assert cached.loaded_binprovider.bin_dir is None
         assert installer.loaded_abspath.name.startswith("which")
         expected_version = SemVer.parse("1.0.0")
         assert expected_version is not None

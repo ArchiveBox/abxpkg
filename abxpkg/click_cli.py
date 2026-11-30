@@ -1716,7 +1716,19 @@ def build_command_exec_env(
         for provider in providers:
             append_provider(provider)
             try:
-                installer_binary = provider.INSTALLER_BINARY(no_cache=options.no_cache)
+                # Exporting provider paths needs installer provenance, not a
+                # fresh subprocess audit of every package manager's runtimes.
+                # Reuse the normal validated cache (including current options
+                # and file fingerprints); cold/stale entries still resolve.
+                installer_binary = (
+                    None
+                    if options.no_cache
+                    else provider.load_cached_binary_by_name(provider.INSTALLER_BIN)
+                )
+                if installer_binary is None:
+                    installer_binary = provider.INSTALLER_BINARY(
+                        no_cache=options.no_cache,
+                    )
             except Exception:
                 installer_binary = None
             append_provider(

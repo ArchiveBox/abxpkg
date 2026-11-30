@@ -7,23 +7,44 @@ terminal.loadAddon(fit);
 terminal.open(document.getElementById('terminal'));
 fit.fit();
 let worker;
+let bootId = 0;
+let ready = false;
 const status = document.getElementById('status');
 function boot() {
+  const id = ++bootId;
   worker?.terminate();
   terminal.reset();
-  status.textContent = 'Restoring VM…';
+  ready = false;
+  terminal.options.disableStdin = true;
+  status.textContent = 'Downloading VM…';
+  let liveOutput = false;
+  // This is the exact PTY output captured with the snapshot, so the completed
+  // help/version session can paint while the larger VM downloads. Replace it
+  // with the live PTY's replay before accepting any keyboard input.
+  fetch(new URL('./abxpkg-__IMAGE_SHA256__.ansi', import.meta.url))
+    .then((response) => { if (!response.ok) throw new Error('No saved terminal'); return response.text(); })
+    .then((text) => { if (id === bootId && !liveOutput) terminal.write(text); })
+    .catch(() => {});
   // A dedicated worker keeps emulated package-manager work off the homepage's
   // UI thread, without requiring isolation headers GitHub Pages cannot set.
   worker = new Worker(new URL('./worker.js', import.meta.url), { type: 'module' });
   worker.onmessage = ({ data }) => {
-    if (data.type === 'output') terminal.write(data.bytes);
-    if (data.type === 'ready') status.textContent = 'Linux · arm64';
+    if (id !== bootId) return;
+    if (data.type === 'output') {
+      if (!liveOutput) { terminal.reset(); liveOutput = true; }
+      terminal.write(data.bytes);
+    }
+    if (data.type === 'progress') {
+      const size = data.loaded ? ` · ${(data.loaded / 1048576).toFixed(1)}${data.total ? ` / ${(data.total / 1048576).toFixed(1)}` : ''} MB` : '…';
+      status.textContent = `${data.stage}${size}`;
+    }
+    if (data.type === 'ready') { ready = true; terminal.options.disableStdin = false; status.textContent = 'Linux · arm64'; }
     if (data.type === 'error') { status.textContent = 'VM could not start'; terminal.writeln(`\r\n${data.message}`); }
   };
   worker.onerror = (event) => { status.textContent = 'VM could not start'; terminal.writeln(`\r\n${event.message}`); };
   worker.postMessage({ type: 'boot', cols: terminal.cols, rows: terminal.rows });
 }
-terminal.onData((text) => worker.postMessage({ type: 'input', text }));
+terminal.onData((text) => { if (ready) worker.postMessage({ type: 'input', text }); });
 new ResizeObserver(() => { fit.fit(); worker?.postMessage({ type: 'resize', cols: terminal.cols, rows: terminal.rows }); }).observe(document.getElementById('terminal'));
 document.getElementById('restart').addEventListener('click', boot);
 document.getElementById('fullscreen').addEventListener('click', async () => {

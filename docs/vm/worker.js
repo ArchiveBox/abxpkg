@@ -6,9 +6,23 @@ self.onmessage = async ({ data }) => {
     if (data.type === 'input') { if (shell) await shell.write(data.text); return; }
     if (data.type === 'resize') { shell?.resize(data.cols, data.rows); return; }
     if (data.type !== 'boot') return;
+    self.postMessage({ type: 'progress', stage: 'Downloading VM', loaded: 0 });
     const response = await fetch(new URL('./abxpkg-__IMAGE_SHA256__.snap.gz', import.meta.url));
     if (!response.ok) throw new Error(`Snapshot download failed (${response.status})`);
-    const bytes = await new Response(response.body.pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
+    let loaded = 0, lastProgress = 0;
+    const total = Number(response.headers.get('content-length'));
+    // Count compressed bytes actually received, so a cold download never
+    // looks like a frozen restore and progress is meaningful on slow links.
+    const progress = new TransformStream({ transform(chunk, controller) {
+      loaded += chunk.byteLength;
+      if (performance.now() - lastProgress > 100) {
+        self.postMessage({ type: 'progress', stage: 'Downloading VM', loaded, total });
+        lastProgress = performance.now();
+      }
+      controller.enqueue(chunk);
+    } });
+    const bytes = await new Response(response.body.pipeThrough(progress).pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
+    self.postMessage({ type: 'progress', stage: 'Restoring VM' });
     // Content identity survives publication, unlike a local file's mtime. Strict
     // HTTP validators still prevent mixing ranges from different deployments.
     const base = await HttpBase.open(new URL('./abxpkg-__IMAGE_SHA256__.erofs', import.meta.url).href, { strict: true });
