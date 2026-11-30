@@ -274,19 +274,23 @@ class PnpmProvider(BinProvider):
         super().setup_PATH(no_cache=no_cache)
 
     def exec_env_providers(self) -> list[BinProvider]:
-        providers = super().exec_env_providers()
+        # The package's module directory must win over the npm installation
+        # used to bootstrap pnpm, whether Node is managed or supplied by PATH.
+        providers = [
+            self,
+            *(
+                provider
+                for provider in super().exec_env_providers()
+                if provider is not self
+            ),
+        ]
         managed_lib_dir = self._managed_lib_dir()
         if managed_lib_dir is not None:
             from .binprovider_node import NodeProvider
 
             node_provider = NodeProvider(install_root=managed_lib_dir / "node")
             if node_provider.bin_dir and (node_provider.bin_dir / "node").is_file():
-                # Keep package modules first while its managed Node PATH wins
-                # over host bootstrap projections used by lifecycle children.
-                providers = [
-                    self,
-                    *(provider for provider in providers if provider is not self),
-                ]
+                # Include managed Node for lifecycle children as well.
                 self._append_unique_provider(providers, node_provider)
         return providers
 

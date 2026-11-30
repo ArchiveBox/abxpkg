@@ -399,6 +399,13 @@ for requested in (None, "musl", "musl-cli"):
             provider.setup_PATH()
             path_entries = provider.PATH.split(os.pathsep)
             assert path_entries[0] == str(lib_dir / "env" / "bin")
+            exec_env = provider.build_exec_env(
+                providers=provider.exec_env_providers(),
+                base_env={"PATH": "/usr/bin:/bin"},
+            )
+            assert exec_env["NODE_MODULES_DIR"] == str(
+                provider.install_root / "node_modules",
+            )
             assert str(provider.bin_dir) in path_entries
             cache = load_derived_cache(provider.derived_env_path)
             dependency_names = {

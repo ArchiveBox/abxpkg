@@ -83,6 +83,9 @@ def verify(output, evidence):
                     if not route:
                         # Read the real guest's output, then exercise its interactive
                         # shell. A loaded iframe alone does not establish a working VM.
+                        # Users scroll past Quick Start before typing; keep the
+                        # terminal visible so Chromium also paints its output.
+                        page.locator(".hero-vm iframe").scroll_into_view_if_needed()
                         guest = page.frame_locator(".hero-vm iframe")
                         expect(guest.locator("#status")).to_have_text(
                             "Linux · arm64",
