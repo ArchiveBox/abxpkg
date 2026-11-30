@@ -18,7 +18,7 @@ wheels = [
 
 [[package]]
 name = "abxpkg"
-version = "1.13.124"
+version = "1.13.125"
 source = { editable = "." }
 dependencies = [
     { name = "packaging" },
