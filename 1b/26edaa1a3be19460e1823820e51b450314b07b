@@ -1,0 +1,34 @@
+docs/playground/index.html
+  s_a41e5666b2cb9e::t_46fc154ee6a8bc 1-42,44,46-53
+  s_a41e5666b2cb9e::t_98742d5a323294 43,45
+.github/pages/site.json
+  s_a41e5666b2cb9e::t_19f852c1494a7c 5-6
+docs/generate.py
+  s_a41e5666b2cb9e::t_19f852c1494a7c 817,821
+  s_a41e5666b2cb9e::t_6bab2d8bfd6ffd 818-820
+docs/playground/playground.js
+  s_a41e5666b2cb9e::t_19f852c1494a7c 1-57,61-152,154-245,251-255,260-263,269-270
+  s_a41e5666b2cb9e::t_f1dfa0f6d64847 58-60
+  s_a41e5666b2cb9e::t_0cba02361e7704 153,246-250,256-259,264-268
+.github/pages/nav.html
+  s_a41e5666b2cb9e::t_19f852c1494a7c 2
+docs/playground/playground.css
+  s_a41e5666b2cb9e::t_46fc154ee6a8bc 1-49,53-68
+  s_a41e5666b2cb9e::t_2c745ffdc5a6d5 50-52,69
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "1b26edaa1a3be19460e1823820e51b450314b07b",
+  "prompts": {},
+  "sessions": {
+    "s_a41e5666b2cb9e": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a22c04-5939-7053-ab90-939dc07308de",
+        "model": "gpt-6-astra"
+      },
+      "human_author": "Nick Sweeting <git@sweeting.me>"
+    }
+  }
+}
