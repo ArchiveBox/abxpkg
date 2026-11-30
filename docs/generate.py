@@ -5,11 +5,13 @@ from __future__ import annotations
 
 import argparse
 import copy
+import hashlib
 import inspect
 import os
 import shutil
 import subprocess
 from datetime import UTC, datetime
+from importlib.metadata import version
 from pathlib import Path
 from typing import Any
 
@@ -786,6 +788,13 @@ def render_site(output_dir: Path, template_name: str) -> Path:
     providers = collect_providers()
     categories = group_by_category(providers)
     global_env_vars = resolve_global_env_vars()
+    # Keep the iframe markup, styles, and worker on the same revision when a
+    # visitor reloads after deployment with older VM assets in their cache.
+    vm_assets = ["index.html", "terminal.css", "terminal.js", "worker.js"]
+    vm_version = hashlib.sha256(
+        version("abxpkg").encode()
+        + b"".join((SITE_DIR / "vm" / name).read_bytes() for name in vm_assets),
+    ).hexdigest()[:16]
 
     environment = Environment(
         loader=FileSystemLoader(TEMPLATE_DIR),
@@ -797,6 +806,7 @@ def render_site(output_dir: Path, template_name: str) -> Path:
     html = template.render(
         site={
             "generated_at": datetime.now(UTC).strftime("%Y-%m-%d %H:%M UTC"),
+            "vm_version": vm_version,
             "github_repo": GITHUB_REPO,
             "github_ref": DEFAULT_GITHUB_REF,
             "package_version": getattr(abxpkg, "__version__", ""),
@@ -820,8 +830,10 @@ def render_site(output_dir: Path, template_name: str) -> Path:
         dirs_exist_ok=True,
     )
     (output_dir / "vm").mkdir(exist_ok=True)
-    for asset in ["index.html", "terminal.css", "terminal.js", "worker.js"]:
-        shutil.copy2(SITE_DIR / "vm" / asset, output_dir / "vm" / asset)
+    for asset in vm_assets:
+        (output_dir / "vm" / asset).write_text(
+            (SITE_DIR / "vm" / asset).read_text().replace("__VM_VERSION__", vm_version),
+        )
     (output_dir / "CNAME").write_text(
         (SITE_DIR / "CNAME").read_text(),
         encoding="utf-8",

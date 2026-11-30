@@ -3,7 +3,11 @@
 body { margin: 0; height: 100dvh; display: flex; flex-direction: column; overflow: hidden; }
 header { display: flex; align-items: center; gap: 16px; min-height: 48px; padding: 8px 16px; background: #251e2d; border-bottom: 1px solid #46344a; font-size: 14px; }
 header strong { font: 600 16px ui-monospace, monospace; }
-#status { flex: 1; color: #c8b8d0; font-variant-numeric: tabular-nums; line-height: 1.35; }
+[hidden] { display: none !important; }
+#connection { flex: 1; min-width: 0; color: #c8b8d0; font-variant-numeric: tabular-nums; line-height: 1.35; }
+#loading { max-width: 300px; }
+progress { display: block; width: 100%; height: 6px; accent-color: #d787b3; }
+.progress-metrics { display: flex; flex-wrap: wrap; gap: 2px 12px; margin-top: 3px; font-size: 11px; }
 button { flex-shrink: 0; white-space: nowrap; font: inherit; color: inherit; background: #35273e; border: 1px solid #614567; border-radius: 6px; padding: 6px 10px; cursor: pointer; }
 button:hover { background: #503157; }
 button:focus-visible { outline: 2px solid #db9ac1; outline-offset: 2px; }

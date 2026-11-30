@@ -5,11 +5,21 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>abxpkg terminal</title>
   <link rel="stylesheet" href="xterm.css">
-  <link rel="stylesheet" href="terminal.css">
-  <script type="module" src="terminal.js"></script>
+  <link rel="stylesheet" href="terminal.css?v=__VM_VERSION__">
+  <script type="module" src="terminal.js?v=__VM_VERSION__"></script>
 </head>
 <body>
-  <header><strong>abxpkg</strong><span id="status" role="status">Restoring VM…</span><button id="fullscreen" type="button">Full screen</button><button id="restart" type="button">Restart</button></header>
+  <header>
+    <strong>abxpkg</strong>
+    <div id="connection">
+      <div id="loading">
+        <progress id="progress" max="1" aria-label="Loading VM"></progress>
+        <div class="progress-metrics"><span id="speed">— MB/s</span><span id="eta">ETA —</span></div>
+      </div>
+      <span id="status" role="status" hidden></span>
+    </div>
+    <button id="fullscreen" type="button">Full screen</button><button id="restart" type="button">Restart</button>
+  </header>
   <main id="terminal" aria-label="Linux terminal"></main>
 </body>
 </html>

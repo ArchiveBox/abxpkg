@@ -10,13 +10,26 @@ let worker;
 let bootId = 0;
 let ready = false;
 const status = document.getElementById('status');
+const loading = document.getElementById('loading');
+const progress = document.getElementById('progress');
+const speed = document.getElementById('speed');
+const eta = document.getElementById('eta');
+function showStatus(text) {
+  loading.hidden = true;
+  status.hidden = false;
+  status.textContent = text;
+}
 function boot() {
   const id = ++bootId;
   worker?.terminate();
   terminal.reset();
   ready = false;
   terminal.options.disableStdin = true;
-  status.textContent = 'Downloading VM…';
+  status.hidden = true;
+  loading.hidden = false;
+  progress.removeAttribute('value');
+  speed.textContent = '— MB/s';
+  eta.textContent = 'ETA —';
   let liveOutput = false;
   // This is the exact PTY output captured with the snapshot, so the completed
   // help session can paint while the larger VM downloads. Replace it
@@ -27,7 +40,9 @@ function boot() {
     .catch(() => {});
   // A dedicated worker keeps emulated package-manager work off the homepage's
   // UI thread, without requiring isolation headers GitHub Pages cannot set.
-  worker = new Worker(new URL('./worker.js', import.meta.url), { type: 'module' });
+  const workerUrl = new URL('./worker.js', import.meta.url);
+  workerUrl.search = new URL(import.meta.url).search;
+  worker = new Worker(workerUrl, { type: 'module' });
   worker.onmessage = ({ data }) => {
     if (id !== bootId) return;
     if (data.type === 'output') {
@@ -35,13 +50,23 @@ function boot() {
       terminal.write(data.bytes);
     }
     if (data.type === 'progress') {
-      const size = data.loaded ? ` · ${(data.loaded / 1048576).toFixed(1)}${data.total ? ` / ${(data.total / 1048576).toFixed(1)}` : ''} MB` : '…';
-      status.textContent = `${data.stage}${size}`;
+      // ETA describes the measured transfer. Restore/compilation has no byte
+      // total, so use an indeterminate bar there instead of inventing an ETA.
+      const rate = data.elapsed > 0 ? data.loaded / data.elapsed : 0;
+      if (rate) speed.textContent = `${(rate / 1048576).toFixed(1)} MB/s`;
+      if (data.total > 0 && !data.downloaded) {
+        progress.value = Math.min(1, data.loaded / data.total);
+        const seconds = rate ? Math.ceil((data.total - data.loaded) / rate) : null;
+        eta.textContent = seconds === null ? 'ETA —' : `ETA ${seconds < 60 ? `${seconds}s` : `${Math.ceil(seconds / 60)}m`}`;
+      } else {
+        progress.removeAttribute('value');
+        eta.textContent = 'ETA —';
+      }
     }
-    if (data.type === 'ready') { ready = true; terminal.options.disableStdin = false; status.textContent = 'Linux · arm64'; }
-    if (data.type === 'error') { status.textContent = 'VM could not start'; terminal.writeln(`\r\n${data.message}`); }
+    if (data.type === 'ready') { ready = true; terminal.options.disableStdin = false; showStatus('Linux · arm64'); }
+    if (data.type === 'error') { showStatus('VM could not start'); terminal.writeln(`\r\n${data.message}`); }
   };
-  worker.onerror = (event) => { status.textContent = 'VM could not start'; terminal.writeln(`\r\n${event.message}`); };
+  worker.onerror = (event) => { showStatus('VM could not start'); terminal.writeln(`\r\n${event.message}`); };
   worker.postMessage({ type: 'boot', cols: terminal.cols, rows: terminal.rows });
 }
 terminal.onData((text) => { if (ready) worker.postMessage({ type: 'input', text }); });
