@@ -3479,10 +3479,12 @@ class BinProvider(BaseModel):
                 f"🚫 {self.__class__.__name__}.{action} resolved {bin_name} with version {loaded_version} which does not satisfy max_version {max_version}",
             )
 
+    # Config readers import provider types without installing anything. Keep
+    # validation intact, but compile each operation's validator on its first call.
     @final
     @mutation_locked(installation=True)
     @log_method_call(include_result=True)
-    @validate_call
+    @validate_call(config=ConfigDict(defer_build=True))
     def install(
         self,
         bin_name: BinName,
@@ -3766,7 +3768,7 @@ class BinProvider(BaseModel):
     @final
     @mutation_locked(installation=True)
     @log_method_call(include_result=True)
-    @validate_call
+    @validate_call(config=ConfigDict(defer_build=True))
     def update(
         self,
         bin_name: BinName,
@@ -3910,7 +3912,7 @@ class BinProvider(BaseModel):
     @final
     @mutation_locked(installation=True)
     @log_method_call(include_result=True)
-    @validate_call
+    @validate_call(config=ConfigDict(defer_build=True))
     def uninstall(
         self,
         bin_name: BinName,
@@ -4079,7 +4081,7 @@ class BinProvider(BaseModel):
 
     @final
     @log_method_call(include_result=True)
-    @validate_call
+    @validate_call(config=ConfigDict(defer_build=True))
     def load(
         self,
         bin_name: BinName,
