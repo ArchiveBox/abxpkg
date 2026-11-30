@@ -18,7 +18,7 @@ env:
 # One production queue covers restore, build and deploy. PRs have separate queues.
 concurrency:
   group: pages-${{ github.event_name == 'pull_request' && github.ref || 'production' }}
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 jobs:
   build:

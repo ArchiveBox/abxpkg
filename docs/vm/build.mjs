@@ -71,7 +71,7 @@ try {
     env,
   });
   if (!shell.sessionId) throw new Error('Guest does not support detachable terminals');
-  const commands = ['abxpkg help', 'abxpkg version'];
+  const commands = ['abxpkg --help'];
   let transcript = '', pending = '', status = 0;
   const decoder = new TextDecoder();
   let finish, fail;
@@ -97,11 +97,11 @@ try {
     pending = last ? pending.slice(last.index + last[0].length) : pending.slice(-32);
   } })).catch(fail);
   await complete;
-  if (!transcript.includes('PyinfraProvider')) throw new Error('Incomplete version report');
+  if (!transcript.includes('Usage:') || !transcript.includes('install')) throw new Error('Incomplete help output');
   if (transcript.includes('❌')) throw new Error('A provider could not run; see the guest version report');
   // Complete provider initialization before freezing a prebooted environment.
   // This uses the same CLI/cache path as native users; the shell's saved
-  // help/version transcript stays untouched by this separate verification.
+  // help transcript stays untouched by this separate verification.
   const initialized = await vm.exec('/opt/venv/bin/abxpkg', ['env'], { env });
   if (initialized.exitCode !== 0 || !initialized.stdout.includes('GOPATH=')) throw new Error(`Guest environment failed: ${initialized.stderr}`);
   await writeFile(join(output, `abxpkg-${digest}.ansi`), transcript);

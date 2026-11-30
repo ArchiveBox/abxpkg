@@ -90,7 +90,7 @@ def verify(output, evidence):
                         )
                         expect(
                             guest.locator(".xterm-accessibility-tree"),
-                        ).to_contain_text("PyinfraProvider", timeout=60000)
+                        ).to_contain_text("Uninstall a binary", timeout=60000)
                         terminal = guest.locator(".xterm-helper-textarea")
                         terminal.focus()
                         terminal.press_sequentially(

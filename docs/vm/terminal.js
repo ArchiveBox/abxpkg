@@ -19,7 +19,7 @@ function boot() {
   status.textContent = 'Downloading VM…';
   let liveOutput = false;
   // This is the exact PTY output captured with the snapshot, so the completed
-  // help/version session can paint while the larger VM downloads. Replace it
+  // help session can paint while the larger VM downloads. Replace it
   // with the live PTY's replay before accepting any keyboard input.
   fetch(new URL('./abxpkg-__IMAGE_SHA256__.ansi', import.meta.url))
     .then((response) => { if (!response.ok) throw new Error('No saved terminal'); return response.text(); })

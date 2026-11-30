@@ -2445,7 +2445,10 @@ def test_env_without_binary_names_does_not_bootstrap_providers(test_machine):
     assert result.returncode == 0, result.stdout + result.stderr
 
 
-@pytest.mark.parametrize("provider_name", ("npm", "pnpm", "yarn", "gem"))
+@pytest.mark.parametrize(
+    "provider_name",
+    ("npm", "pnpm", "yarn", "gem", "ansible", "pyinfra"),
+)
 def test_env_reuses_validated_installer_without_running_version_commands(
     tmp_path,
     test_machine,

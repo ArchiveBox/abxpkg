@@ -316,7 +316,21 @@ class AnsibleProvider(BinProvider):
         if not no_cache and self._INSTALLER_BINARY and self._INSTALLER_BINARY.is_valid:
             return self._INSTALLER_BINARY
 
-        loaded = self.load(bin_name="ansible-playbook", no_cache=no_cache)
+        # Ansible has no installation root of its own, so self.load() cannot
+        # persist host discovery and re-runs the expensive Python CLI every
+        # time. Env owns host launchers and validates their cached fingerprints.
+        loaded = (
+            EnvProvider(
+                PATH=self.PATH,
+                euid=self.EUID,
+                version_timeout=self.version_timeout,
+            )
+            .get_provider_with_overrides(overrides=self.overrides)
+            .load(
+                bin_name="ansible-playbook",
+                no_cache=no_cache,
+            )
+        )
         if loaded and loaded.loaded_abspath:
             from . import DEFAULT_PROVIDER_NAMES, PROVIDER_CLASS_BY_NAME
 
