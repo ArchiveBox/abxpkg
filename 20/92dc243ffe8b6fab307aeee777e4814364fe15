@@ -1,0 +1,43 @@
+docs/vm/build.mjs
+  s_a41e5666b2cb9e::t_ce25a26e6ec790 107,124-126
+  s_a41e5666b2cb9e::t_448a7797ba3767 60,68-71,102-106
+docs/vm/terminal.css
+  s_a41e5666b2cb9e::t_06214e8a2fccb4 6-7
+docs/vm/worker.js
+  s_a41e5666b2cb9e::t_ce25a26e6ec790 9,12-25
+docs/vm/terminal.js
+  s_a41e5666b2cb9e::t_ce25a26e6ec790 10-11,14,17-27,32-41,47
+.github/pages/verify.py
+  s_a41e5666b2cb9e::t_06214e8a2fccb4 104-113
+abxpkg/binprovider.py
+  s_a41e5666b2cb9e::t_41a727e98e87c3 1067-1073
+  s_a41e5666b2cb9e::t_a625809fda5aaa 1081-1090
+  s_a41e5666b2cb9e::t_7a4720e25161ee 720,723-733,759-760,762,766-767
+  s_a41e5666b2cb9e::t_a6773d8865625e 758,761
+abxpkg/click_cli.py
+  s_a41e5666b2cb9e::t_5446b52cd07ee4 1730
+  s_a41e5666b2cb9e::t_a625809fda5aaa 1719-1729,1731
+tests/test_envprovider.py
+  s_a41e5666b2cb9e::t_13a0649057f1b6 459
+  s_a41e5666b2cb9e::t_6b6fbffc4b852e 456-458,460-469
+tests/test_cli.py
+  s_a41e5666b2cb9e::t_670a783da09039 11,2448-2455,2463-2464,2466-2474,2481-2485
+  s_a41e5666b2cb9e::t_79d8af6be9a374 2456-2459,2461-2462,2465,2475-2478,2480
+  s_a41e5666b2cb9e::t_ef01f4e3bc34d4 2460,2479,2486-2487
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "2092dc243ffe8b6fab307aeee777e4814364fe15",
+  "prompts": {},
+  "sessions": {
+    "s_a41e5666b2cb9e": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a22c04-5939-7053-ab90-939dc07308de",
+        "model": "gpt-6-astra"
+      },
+      "human_author": "Nick Sweeting <git@sweeting.me>"
+    }
+  }
+}
