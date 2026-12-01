@@ -1,0 +1,73 @@
+abxpkg/binprovider_puppeteer.py
+  s_a41e5666b2cb9e::t_a1dd5da181ed32 480-484
+  s_a41e5666b2cb9e::t_1a581184a66505 438-443
+  s_a41e5666b2cb9e::t_bcdf446c25374e 424-436,943
+docs/vm/Dockerfile
+  s_a41e5666b2cb9e::t_ecdcba79dc82ce 13-14,45
+.github/pages/verify.py
+  s_a41e5666b2cb9e::t_8ee39fa22e279d 132-140
+abxpkg/binprovider_npm.py
+  s_a41e5666b2cb9e::t_f6ccbc76724355 766-778
+  s_e992494a266dfb::t_70f74fa13be918 779
+.github/workflows/deploy-pages.yml
+  s_a41e5666b2cb9e::t_4dd67ce738dd18 71
+docs/vm/archivebox-proxy-ca.crt
+  s_a41e5666b2cb9e::t_4dd67ce738dd18 1-25
+tests/test_binprovider.py
+  s_a41e5666b2cb9e::t_f11150a766387d 39-40,44-48,52-55,59-63,72,74,79
+  s_a41e5666b2cb9e::t_1a581184a66505 41-43,49-51,65-71
+  s_a41e5666b2cb9e::t_488f208ae70a27 1,29,56-58,64,73,75-78,80-83
+abxpkg/binprovider_yarn.py
+  s_a41e5666b2cb9e::t_a1dd5da181ed32 674-675
+abxpkg/binprovider_pip.py
+  s_a41e5666b2cb9e::t_a1dd5da181ed32 712-719
+abxpkg/binprovider_brew.py
+  s_a41e5666b2cb9e::t_5e9a4baee4b6e5 668-681
+  s_a41e5666b2cb9e::t_4eb8e270924fb8 428-429,544-545
+abxpkg/binprovider.py
+  s_a41e5666b2cb9e::t_968fa020017b61 3554-3555
+  s_a41e5666b2cb9e::t_1a581184a66505 3556-3557
+docs/vm/worker.js
+  s_a41e5666b2cb9e::t_ecdcba79dc82ce 64-65
+  s_a41e5666b2cb9e::t_4dd67ce738dd18 1,66
+docs/vm/build.mjs
+  s_a41e5666b2cb9e::t_24386bbbdbeb1c 145-147
+  s_a41e5666b2cb9e::t_4dd67ce738dd18 9,53
+  s_a41e5666b2cb9e::t_8ee39fa22e279d 141-144,148
+  s_a41e5666b2cb9e::t_ecdcba79dc82ce 51-52,78-83
+abxpkg/binprovider_playwright.py
+  s_a41e5666b2cb9e::t_1a581184a66505 641-646
+  s_a41e5666b2cb9e::t_8ee39fa22e279d 624-637
+  s_a41e5666b2cb9e::t_25af5c9dc4a56a 621-623
+  s_a41e5666b2cb9e::t_704f1eebcdf910 638-639
+docs/vm/package.json
+  s_a41e5666b2cb9e::t_d9feb8e024fd34 4-11
+abxpkg/binary.py
+  s_a41e5666b2cb9e::t_9344745dff19e6 301-303,407,461,527
+docs/vm/package-lock.json
+  s_a41e5666b2cb9e::t_65fba350770371 10,29-31
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "24656a69d7f6f86ad6626d7e9be5c16b5210f6f5",
+  "prompts": {},
+  "sessions": {
+    "s_a41e5666b2cb9e": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a22c04-5939-7053-ab90-939dc07308de",
+        "model": "gpt-6-astra"
+      },
+      "human_author": "Nick Sweeting <git@sweeting.me>"
+    },
+    "s_e992494a266dfb": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a21b00-614e-76e3-8c96-eb0b6a9dc69d",
+        "model": "gpt-6-astra"
+      },
+      "human_author": "Nick Sweeting <git@sweeting.me>"
+    }
+  }
+}
