@@ -1,4 +1,4 @@
-import { BaseDisk, HttpBase, createKernel, decodeSnapshot, fetchRoutes, loadKernelModule } from './unkernel/web.mjs';
+import { BaseDisk, HttpBase, createKernel, decodeSnapshot, wispBackend, loadKernelModule } from './unkernel/web.mjs';
 let vm;
 let shell;
 self.onmessage = async ({ data }) => {
@@ -61,7 +61,9 @@ self.onmessage = async ({ data }) => {
       kernel,
       distro: new BaseDisk(base),
       restore: snapshot,
-      net: fetchRoutes(undefined, { 'deb.debian.org': 'https://mirror.unkernel.dev/deb' }),
+      // Wisp carries guest TCP/DNS through the existing ugNAS HTTP proxy.
+      // A Debian-only fetchRoutes backend left all other hosts unreachable.
+      net: wispBackend('wss://tlsnotary.archivebox.io/wisp/'),
     });
     if (snapshot.ttys?.length !== 1) throw new Error('Snapshot has no terminal session');
     shell = await vm.attach(snapshot.ttys[0], { cols: data.cols, rows: data.rows });

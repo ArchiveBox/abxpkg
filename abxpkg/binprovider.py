@@ -3551,6 +3551,10 @@ class BinProvider(BaseModel):
                 min_version=min_version,
                 max_version=max_version,
             )
+        # Resolve/validate the target before capability probes or setup can
+        # bootstrap an installer for a package this provider cannot handle.
+        # quiet controls subprocess output, not whether invalid targets install.
+        install_args = self.get_install_args(bin_name, quiet=False, no_cache=no_cache)
         postinstall_scripts = (
             self.postinstall_scripts
             if postinstall_scripts is None
@@ -3705,7 +3709,6 @@ class BinProvider(BaseModel):
             )
             postinstall_scripts = True
 
-        install_args = self.get_install_args(bin_name, quiet=quiet, no_cache=no_cache)
         self.setup(
             postinstall_scripts=postinstall_scripts,
             min_release_age=min_release_age,

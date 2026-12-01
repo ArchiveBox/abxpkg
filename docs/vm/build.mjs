@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { resolve, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { gzipSync } from 'node:zlib';
-import { BaseDisk, FileBase, createKernel, decodeSnapshot, encodeSnapshot, fetchDistro, fetchRoutes } from 'unkernel';
+import { BaseDisk, FileBase, createKernel, decodeSnapshot, encodeSnapshot, fetchDistro, wispBackend } from 'unkernel';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = resolve(here, '../..');
@@ -48,7 +48,9 @@ for (const [name, path] of Object.entries({ unkernel: 'unkernel/LICENSE', 'unker
 }
 // Match the browser's devices when saving: the same network MAC and read-only
 // distro identity are required by Unkernel's snapshot validation.
-const network = () => fetchRoutes(undefined, { 'deb.debian.org': 'https://mirror.unkernel.dev/deb' });
+// Exercise the browser's actual transport through the existing ugNAS proxy.
+// A fetchRoutes backend with only the Debian mirror left all registries offline.
+const network = () => wispBackend('wss://tlsnotary.archivebox.io/wisp/');
 // Filesystem mtimes and HTTP validators cannot be compared across hosts. The
 // immutable, content-addressed image uses the same SHA-256 identity on both;
 // Unkernel also checks its filesystem UUID, header, size and generation.
@@ -73,6 +75,12 @@ try {
       PATH: '/opt/venv/bin:/home/linuxbrew/.linuxbrew/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin',
       HOMEBREW_NO_AUTO_UPDATE: '1', HOMEBREW_NO_ANALYTICS: '1',
       COREPACK_HOME: '/usr/local/share/corepack',
+      // Package managers with bundled roots must trust the same proxy CA as
+      // system tools; retain certificate verification throughout the tunnel.
+      SSL_CERT_FILE: '/etc/ssl/certs/ca-certificates.crt',
+      REQUESTS_CA_BUNDLE: '/etc/ssl/certs/ca-certificates.crt',
+      NODE_EXTRA_CA_CERTS: '/etc/ssl/certs/ca-certificates.crt',
+      UV_NATIVE_TLS: 'true',
       // Playwright's real cold start takes ~27 s under guest emulation.
       ABXPKG_VERSION_TIMEOUT: '60', ABXPKG_BINPROVIDERS: providers.stdout.trim(),
   };
@@ -130,6 +138,14 @@ try {
     terminal.output.pipeTo(new WritableStream({ write() {} }));
     const result = await restored.exec('/opt/venv/bin/abxpkg', ['--help']);
     if (result.exitCode !== 0 || !result.stdout.includes('install')) throw new Error('Restored CLI failed');
+    // Offline help cannot detect a broken browser tunnel or missing proxy CA.
+    // Check unrelated registries through the same transport visitors receive.
+    for (const url of ['https://pypi.org/pypi/yt-dlp/json', 'https://registry.npmjs.org/prettier/latest']) {
+      const response = await restored.exec('/usr/bin/curl', ['--fail', '--silent', '--show-error', '--max-time', '30', url]);
+      if (response.exitCode !== 0) throw new Error(`Guest registry request failed: ${url}: ${response.stderr}`);
+      const metadata = JSON.parse(response.stdout);
+      if (!(metadata.name || metadata.info?.name)) throw new Error(`Invalid guest registry response: ${url}`);
+    }
   } finally { restored.stop(); }
   for (const name of ['worker.js', 'terminal.js']) {
     await writeFile(join(output, name), (await readFile(join(here, name), 'utf8')).replaceAll('__IMAGE_SHA256__', digest)

@@ -421,7 +421,26 @@ class PuppeteerProvider(BinProvider):
             return arg_str.split("@", 1)[0]
         return bin_name
 
+    SUPPORTED_BROWSERS: ClassVar[tuple[str, ...]] = (
+        "chrome",
+        "chrome-beta",
+        "chrome-canary",
+        "chrome-dev",
+        "chrome-headless-shell",
+        "chromedriver",
+        "chromium",
+        "firefox",
+        "firefox-beta",
+        "firefox-nightly",
+    )
+
     def default_install_args_handler(self, bin_name: BinName, **context) -> InstallArgs:
+        # Reject unrelated packages before setup can bootstrap the installer.
+        # Use the existing handler surface so explicit package aliases and
+        # custom install_args handlers retain their normal override semantics.
+        browser = str(bin_name).split("@", 1)[0]
+        if browser != self.INSTALLER_BIN and browser not in self.SUPPORTED_BROWSERS:
+            raise ValueError(f"{self.name} does not install {browser!r}")
         if str(bin_name) in ("chrome", "chromium"):
             install_args = ["chromium@latest"]
             if (
@@ -458,6 +477,11 @@ class PuppeteerProvider(BinProvider):
         self,
         no_cache: bool = False,
     ) -> list[tuple[str, str, Path]]:
+        # The CLI cannot find an installed browser in a missing managed cache.
+        # Avoid starting Node just to discover this; retain the CLI as the
+        # authority for build selection whenever the cache exists.
+        if self.install_root is not None and not (self.install_root / "cache").is_dir():
+            return []
         try:
             installer_bin = self.INSTALLER_BINARY(no_cache=no_cache).loaded_abspath
         except Exception:
@@ -909,18 +933,6 @@ class PuppeteerProvider(BinProvider):
         """
         from .binary import Binary
 
-        supported = (
-            "chrome",
-            "chrome-beta",
-            "chrome-canary",
-            "chrome-dev",
-            "chrome-headless-shell",
-            "chromedriver",
-            "chromium",
-            "firefox",
-            "firefox-beta",
-            "firefox-nightly",
-        )
         return [
             Binary(
                 name=browser,
@@ -928,7 +940,7 @@ class PuppeteerProvider(BinProvider):
                 binproviders=[self],
                 overrides={self.name: {"install_args": [browser]}},
             )
-            for browser in supported
+            for browser in self.SUPPORTED_BROWSERS
             if str(bin_name) in browser
         ]
 

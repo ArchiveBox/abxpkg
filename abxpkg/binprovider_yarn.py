@@ -671,11 +671,8 @@ class YarnProvider(BinProvider):
         except Exception:
             pass
 
-        try:
-            self.INSTALLER_BINARY(no_cache=no_cache)
-        except Exception:
-            return None
-
+        # Entrypoint discovery only reads the workspace. Resolving Yarn here
+        # starts Corepack even when the workspace has no installed packages.
         if self.install_root:
             candidate = self.install_root / "node_modules" / ".bin" / str(bin_name)
             if candidate.exists():

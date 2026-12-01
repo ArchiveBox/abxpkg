@@ -298,7 +298,9 @@ class Binary(ShallowBinary):
                     )
         return result
 
-    @validate_call
+    # Build each call schema only when used, as BinProvider already does.
+    # Loading/installing a binary must not compile update/uninstall validators.
+    @validate_call(config=ConfigDict(defer_build=True))
     @log_method_call(include_result=True)
     def install(
         self,
@@ -402,7 +404,7 @@ class Binary(ShallowBinary):
         )
         raise BinaryInstallError(self.name, provider_names, errors) from inner_exc
 
-    @validate_call
+    @validate_call(config=ConfigDict(defer_build=True))
     @log_method_call(include_result=True)
     def load(
         self,
@@ -456,7 +458,7 @@ class Binary(ShallowBinary):
         )
         raise BinaryLoadError(self.name, provider_names, errors) from inner_exc
 
-    @validate_call
+    @validate_call(config=ConfigDict(defer_build=True))
     @log_method_call(include_result=True)
     def update(
         self,
@@ -522,7 +524,7 @@ class Binary(ShallowBinary):
         )
         raise BinaryUpdateError(self.name, provider_names, errors) from inner_exc
 
-    @validate_call
+    @validate_call(config=ConfigDict(defer_build=True))
     @log_method_call(include_result=True)
     def uninstall(
         self,

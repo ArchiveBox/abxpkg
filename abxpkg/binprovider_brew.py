@@ -4,7 +4,6 @@ __package__ = "abxpkg"
 import os
 import subprocess
 import sys
-import time
 import platform
 import shlex
 from pathlib import Path
@@ -34,9 +33,6 @@ DEFAULT_LINUX_DIR = Path("/home/linuxbrew/.linuxbrew/bin")
 GUESSED_BREW_PREFIX = (
     DEFAULT_MACOS_DIR.parent if OS == "darwin" else DEFAULT_LINUX_DIR.parent
 )
-
-_LAST_UPDATE_CHECK = None
-UPDATE_CHECK_INTERVAL = 60 * 60 * 24  # 1 day
 
 
 class BrewProvider(BinProvider):
@@ -420,8 +416,6 @@ class BrewProvider(BinProvider):
         no_cache: bool = False,
         timeout: int | None = None,
     ) -> str:
-        global _LAST_UPDATE_CHECK
-
         install_args = install_args or self.get_install_args(bin_name)
 
         installer_bin = self.INSTALLER_BINARY(
@@ -431,17 +425,8 @@ class BrewProvider(BinProvider):
         assert installer_bin
 
         assert postinstall_scripts is not None
-        if (
-            not _LAST_UPDATE_CHECK
-            or (time.time() - _LAST_UPDATE_CHECK) > UPDATE_CHECK_INTERVAL
-        ):
-            # only update if we haven't checked in the last day
-            self.exec(
-                bin_name=installer_bin,
-                cmd=["update"],
-                timeout=timeout,
-            )
-            _LAST_UPDATE_CHECK = time.time()
+        # Homebrew owns auto-update timing and HOMEBREW_NO_AUTO_UPDATE. A
+        # process-local timer forced a full update on every fresh abxpkg call.
 
         proc = self.exec(
             bin_name=installer_bin,
@@ -548,8 +533,6 @@ class BrewProvider(BinProvider):
         no_cache: bool = False,
         timeout: int | None = None,
     ) -> str:
-        global _LAST_UPDATE_CHECK
-
         install_args = install_args or self.get_install_args(bin_name)
 
         installer_bin = self.INSTALLER_BINARY(
@@ -558,16 +541,8 @@ class BrewProvider(BinProvider):
         ).loaded_abspath
         assert installer_bin
 
-        if (
-            not _LAST_UPDATE_CHECK
-            or (time.time() - _LAST_UPDATE_CHECK) > UPDATE_CHECK_INTERVAL
-        ):
-            self.exec(
-                bin_name=installer_bin,
-                cmd=["update"],
-                timeout=timeout,
-            )
-            _LAST_UPDATE_CHECK = time.time()
+        # Homebrew owns auto-update timing and HOMEBREW_NO_AUTO_UPDATE. A
+        # process-local timer forced a full update on every fresh abxpkg call.
 
         proc = self.exec(
             bin_name=installer_bin,
@@ -689,6 +664,20 @@ class BrewProvider(BinProvider):
             if linked_bin is None or Path(abspath).parent == self.bin_dir:
                 return abspath
             return self._refresh_bin_link(bin_name, abspath)
+
+        # Homebrew can only list installed formula files from its Cellar. An
+        # empty Cellar needs no Ruby process (or formula API download), even
+        # when the requested name is an alias. Read the directories each time
+        # so an installation by another process becomes visible immediately.
+        try:
+            if not any(
+                child.is_dir()
+                for prefix in self._brew_prefixes(no_cache=no_cache)
+                for child in (prefix / "Cellar").glob("*")
+            ):
+                return None
+        except OSError:
+            pass
 
         try:
             brew_abspath = self._resolve_installer_binary(

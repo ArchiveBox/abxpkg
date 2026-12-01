@@ -709,6 +709,14 @@ class PipProvider(BinProvider):
         except ValueError:
             pass
 
+        # A missing managed pip cannot inspect this venv. Resolving its host
+        # fallback first only probes an unrelated interpreter before returning
+        # None below; it cannot establish that this package is installed here.
+        if self.install_root is not None:
+            managed_pip = self.install_root / "venv" / "bin" / "pip"
+            if not (managed_pip.is_file() and os.access(managed_pip, os.X_OK)):
+                return None
+
         try:
             installer_binary = self.INSTALLER_BINARY(no_cache=no_cache)
             pip_abspath = installer_binary.loaded_abspath

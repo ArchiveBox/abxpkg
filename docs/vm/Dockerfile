@@ -10,6 +10,8 @@ COPY --from=image-tools /rootfs/ /
 COPY --from=uv /uv /usr/local/bin/uv
 COPY --from=node /usr/local/bin/node /usr/local/bin/node
 COPY --from=node /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/npm
+COPY docs/vm/archivebox-proxy-ca.crt /usr/local/share/ca-certificates/archivebox-proxy.crt
+RUN update-ca-certificates
 RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
     && ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx
 # Build on native arm64 once. Visitors read the compressed filesystem lazily;
@@ -40,6 +42,7 @@ RUN sudo -u user env HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_ANALYTICS=1 /home/lin
 # avoids depending on a host service manager inside the browser guest.
 RUN printf '%s\n' 'export PATH="/opt/venv/bin:/home/linuxbrew/.linuxbrew/bin:/usr/local/bin:$PATH"' \
     'export COREPACK_HOME=/usr/local/share/corepack' \
+    'export SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt REQUESTS_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt NODE_EXTRA_CA_CERTS=/etc/ssl/certs/ca-certificates.crt UV_NATIVE_TLS=true' \
     'export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_ANALYTICS=1' > /etc/profile.d/abxpkg.sh \
     && mkdir -p /nix/store /nix/var/nix /etc/nix \
     && chown -R user:user /nix \

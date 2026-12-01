@@ -725,12 +725,6 @@ class NpmProvider(BinProvider):
         except Exception:
             pass
 
-        try:
-            npm_abspath = self.INSTALLER_BINARY(no_cache=no_cache).loaded_abspath
-            assert npm_abspath
-        except Exception:
-            return None
-
         # Resolve alternate executable names from the package that was actually
         # installed. This is both authoritative and available offline; a second
         # registry request after a successful install makes entrypoint discovery
@@ -769,8 +763,20 @@ class NpmProvider(BinProvider):
         except Exception:
             pass
 
-        # Before installation there is no local package metadata yet, so keep
-        # the registry lookup as the discovery fallback.
+        # A managed prefix is authoritative: registry metadata cannot make a
+        # missing local package installed. Probing npm here also makes a lookup
+        # of an unrelated binary wait for Node startup and a network request.
+        if self.install_root is not None:
+            return None
+
+        # Global mode can expose an alternate executable on PATH without local
+        # prefix metadata. Preserve that discovery path only for ambient tools.
+        try:
+            npm_abspath = self.INSTALLER_BINARY(no_cache=no_cache).loaded_abspath
+            assert npm_abspath
+        except Exception:
+            return None
+
         try:
             main_package = self.get_package_names(str(bin_name))[0]
             package_info = json.loads(

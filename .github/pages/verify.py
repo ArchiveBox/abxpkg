@@ -129,6 +129,15 @@ def verify(output, evidence):
                             expect(
                                 guest.locator(".xterm-accessibility-tree"),
                             ).to_contain_text("ENV_EXIT=0", timeout=30000)
+                            # A real install catches working terminals whose
+                            # guest network cannot reach package registries.
+                            terminal.press_sequentially(
+                                "abxpkg install yt-dlp && abxpkg run yt-dlp --version; printf '\\nINSTALL_EXIT=%s\\n' \"$?\"",
+                            )
+                            terminal.press("Enter")
+                            expect(
+                                guest.locator(".xterm-accessibility-tree"),
+                            ).to_contain_text("INSTALL_EXIT=0", timeout=180000)
                     if route == "playground/":
                         expect(page.locator("#vm-container iframe")).to_have_count(1)
                         expect(

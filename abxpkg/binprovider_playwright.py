@@ -618,7 +618,32 @@ class PlaywrightProvider(BinProvider):
             return arg
         return bin_name
 
+    SUPPORTED_BROWSERS: ClassVar[tuple[str, ...]] = (
+        "chromium",
+        "chromium-headless-shell",
+        "chromium-tip-of-tree",
+        "chromium-tip-of-tree-headless-shell",
+        "chrome",
+        "chrome-beta",
+        "msedge",
+        "msedge-beta",
+        "msedge-dev",
+        "firefox",
+        "firefox-beta",
+        "webkit",
+        "webkit-wsl",
+        "ffmpeg",
+        "winldd",
+        "android",
+    )
+
     def default_install_args_handler(self, bin_name: BinName, **context) -> InstallArgs:
+        # Reject unrelated packages before setup can bootstrap the installer.
+        # Use the existing handler surface so explicit package aliases and
+        # custom install_args handlers retain their normal override semantics.
+        browser = str(bin_name).split("@", 1)[0]
+        if browser != self.INSTALLER_BIN and browser not in self.SUPPORTED_BROWSERS:
+            raise ValueError(f"{self.name} does not install {browser!r}")
         if str(bin_name) in ("chrome", "chromium"):
             return ("--with-deps", "chromium")
         return TypeAdapter(InstallArgs).validate_python(
@@ -742,17 +767,6 @@ class PlaywrightProvider(BinProvider):
         """
         from .binary import Binary
 
-        supported = (
-            "chromium",
-            "chromium-headless-shell",
-            "chrome",
-            "chrome-beta",
-            "msedge",
-            "msedge-beta",
-            "msedge-dev",
-            "firefox",
-            "webkit",
-        )
         return [
             Binary(
                 name=browser,
@@ -760,7 +774,7 @@ class PlaywrightProvider(BinProvider):
                 binproviders=[self],
                 overrides={self.name: {"install_args": [browser]}},
             )
-            for browser in supported
+            for browser in self.SUPPORTED_BROWSERS
             if str(bin_name) in browser
         ]
 

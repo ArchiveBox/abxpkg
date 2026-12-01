@@ -1,3 +1,4 @@
+import cProfile
 import os
 import json
 import pty
@@ -25,6 +26,7 @@ from abxpkg import (
     PipProvider,
     PnpmProvider,
     PlaywrightProvider,
+    PuppeteerProvider,
     SemVer,
     UvProvider,
     YarnProvider,
@@ -34,6 +36,51 @@ from abxpkg.logging import format_subprocess_output
 
 
 class TestBinProvider:
+    @pytest.mark.parametrize("provider_class", [PlaywrightProvider, PuppeteerProvider])
+    def test_browser_provider_rejects_unrelated_package_before_setup(
+        self,
+        tmp_path,
+        provider_class,
+    ):
+        provider = provider_class(install_root=tmp_path / "browsers")
+        with pytest.raises(ValueError, match="yt-dlp"):
+            provider.get_install_args("yt-dlp")
+        profiler = cProfile.Profile()
+        for quiet in (False, True):
+            with pytest.raises(ValueError, match="yt-dlp"):
+                profiler.runcall(provider.install, "yt-dlp", quiet=quiet)
+        assert not any(
+            getattr(entry.code, "co_name", None) == "_run_exec"
+            for entry in profiler.getstats()
+        )
+        assert not (tmp_path / "browsers" / "node_modules").exists()
+        assert not (tmp_path / "browsers" / "cache").exists()
+        assert not (tmp_path / "browsers" / "pnpm").exists()
+        aliased = provider.get_provider_with_overrides(
+            overrides={"browser": {"install_args": ["chromium"]}},
+        )
+        assert list(aliased.get_install_args("browser")) == ["chromium"]
+
+    @pytest.mark.parametrize(
+        "provider_class",
+        [NpmProvider, PipProvider, YarnProvider, PuppeteerProvider],
+    )
+    def test_missing_managed_package_lookup_needs_no_subprocess(
+        self,
+        tmp_path,
+        provider_class,
+    ):
+        provider = provider_class(install_root=tmp_path / "packages")
+        profiler = cProfile.Profile()
+        result = profiler.runcall(provider.load, "yt-dlp", no_cache=True)
+        assert result is None
+        subprocess_calls = [
+            entry
+            for entry in profiler.getstats()
+            if getattr(entry.code, "co_name", None) == "_run_exec"
+        ]
+        assert not subprocess_calls
+
     def test_exec_preserves_package_transport_environment(self, tmp_path):
         can_sudo = (
             os.geteuid() != 0
