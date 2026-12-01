@@ -14,11 +14,13 @@ const output = resolve(process.argv[2] || join(root, '_site/vm'));
 const cache = resolve(process.env.ABXPKG_VM_BUILD_DIR || join(tmpdir(), 'abxpkg-vm-build'));
 await mkdir(output, { recursive: true });
 await mkdir(cache, { recursive: true });
-const distro = await fetchDistro('debian');
-await copyFile(distro, join(cache, 'debian.erofs'));
 // A native Docker build prepares the actual guest filesystem. Keep the large
 // artifacts outside the checkout; Pages receives them only as build outputs.
 if (process.env.ABXPKG_VM_SKIP_IMAGE_BUILD !== '1') {
+  // CI fills the SDK's release cache through GitHub's authenticated asset API,
+  // avoiding stale public redirects. The SDK still verifies size and SHA-256.
+  const distro = await fetchDistro('debian', { cacheDir: join(cache, 'unkernel') });
+  await copyFile(distro, join(cache, 'debian.erofs'));
   const result = spawnSync('docker', ['buildx', 'build', '--platform', 'linux/arm64',
     '--file', join(here, 'Dockerfile'), '--build-context', `distro=${cache}`,
     '--output', `type=local,dest=${join(cache, 'image')}`, root], { stdio: 'inherit' });

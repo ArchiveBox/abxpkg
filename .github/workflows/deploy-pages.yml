@@ -69,6 +69,17 @@ jobs:
           # Rebuild for library, image setup and SDK changes. UI-only edits
           # reuse the filesystem; the prebooted snapshot is always regenerated.
           key: abxpkg-vm-${{ hashFiles('abxpkg/**', 'docs/vm/Dockerfile*', 'docs/vm/build.mjs', 'docs/vm/package*.json', 'pyproject.toml', 'uv.lock', 'README.md', 'LICENSE', '.github/workflows/deploy-pages.yml', '!abxpkg/**/__pycache__/**', '!docs/vm/node_modules/**') }}
+      - name: Download pinned base image
+        if: steps.vm-cache.outputs.cache-hit != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        # The public asset redirect can be cached beyond its JWT expiry (618).
+        # gh uses the authenticated asset API; fetchDistro verifies these files.
+        run: |
+          SDK_VERSION=$(node -p "require('./docs/vm/node_modules/unkernel/package.json').version")
+          gh release download "v$SDK_VERSION" --repo pithings/unkernel \
+            --pattern distros.json --pattern debian.erofs --clobber \
+            --dir "$RUNNER_TEMP/abxpkg-vm-build/unkernel/v$SDK_VERSION"
       - name: Build and verify prebooted VM
         env:
           ABXPKG_VM_BUILD_DIR: ${{ runner.temp }}/abxpkg-vm-build
