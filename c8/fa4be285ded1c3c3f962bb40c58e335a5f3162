@@ -1,0 +1,40 @@
+tests/test_central_lib_dir.py
+  s_a41e5666b2cb9e::t_b7a2cb77285152 53-66,73-74,77-82,84-88,90,96,103
+  s_a41e5666b2cb9e::t_3ba6bbc7dc6927 50-52,104-106
+abxpkg/binprovider_bun.py
+  s_a41e5666b2cb9e::t_ea086ba5561553 13
+abxpkg/binprovider_deno.py
+  s_a41e5666b2cb9e::t_b40b4af412046d 13
+abxpkg/binprovider_npm.py
+  s_a41e5666b2cb9e::t_ec86d0b01ff3f7 15
+abxpkg/binprovider_pip.py
+  s_a41e5666b2cb9e::t_9afd6a2ec280e3 9
+abxpkg/binprovider_pnpm.py
+  s_a41e5666b2cb9e::t_daea92ed9b95d8 16
+abxpkg/binprovider_uv.py
+  s_a41e5666b2cb9e::t_34c57bb4c35669 18
+abxpkg/binprovider_yarn.py
+  s_a41e5666b2cb9e::t_cb6234bb019f6c 13
+abxpkg/cli.py
+  s_a41e5666b2cb9e::t_4dfe9e198f11d4 86-88,93-95,102,1165
+abxpkg/click_cli.py
+  s_a41e5666b2cb9e::t_834448c948c23c 1114
+abxpkg/config.py
+  s_a41e5666b2cb9e::t_39b6dd4fa89195 15,192-257,259
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "c8fa4be285ded1c3c3f962bb40c58e335a5f3162",
+  "prompts": {},
+  "sessions": {
+    "s_a41e5666b2cb9e": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a22c04-5939-7053-ab90-939dc07308de",
+        "model": "gpt-6-astra"
+      },
+      "human_author": "Nick Sweeting <git@sweeting.me>"
+    }
+  }
+}
