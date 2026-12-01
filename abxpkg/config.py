@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 import stat
@@ -186,6 +185,10 @@ def binary_request_cache_key(
         env if env is not None else os.environ,
     )
     canonical = json.dumps(payload, default=str, separators=(",", ":"), sort_keys=True)
+    # Simple warm CLI plans already carry their context; only request keys
+    # need hashing. Avoid loading the crypto extension for every cache read.
+    import hashlib
+
     return hashlib.sha256(canonical.encode()).hexdigest()
 
 
@@ -656,6 +659,11 @@ def _realpath(
     stat_result: os.stat_result | None = None,
 ) -> str:
     """Share ancestor lookups within one validation, never across cache reads."""
+    # Stored keys are absolute and normalized. Most calls revisit an ancestor
+    # or executable already checked during this validation, so skip repeated
+    # expanduser/abspath work as well as repeated filesystem lookups.
+    if path in resolved:
+        return resolved[path]
     path = os.path.expanduser(path)
     # Collapsing '..' before resolving a symlink can select a different file.
     # Keep the standard resolver for these uncommon paths.
@@ -865,9 +873,7 @@ def _find_executable(name: str, path: str) -> str | None:
     candidates = (
         (name,)
         if os.path.dirname(name)
-        else tuple(
-            os.path.join(directory, name) for directory in path.split(os.pathsep)
-        )
+        else (os.path.join(directory, name) for directory in path.split(os.pathsep))
     )
     return next(
         (
@@ -979,6 +985,7 @@ def _validated_cached_plan(
             or (ambient_abspath is not None and not isinstance(ambient_abspath, str))
         ):
             return None
+        selected_command = None
         if selected_path:
             selected_command = _find_executable(name, selected_path)
             if selected_command is None or _realpath(
@@ -986,7 +993,15 @@ def _validated_cached_plan(
                 realpaths,
             ) != _realpath(abspath, realpaths):
                 return None
-        current_ambient = _find_executable(name, current_env.get("PATH", ""))
+        # Identical PATH inputs have identical resolution in this validation.
+        # Reuse the lookup, without persisting it across calls where installs,
+        # permission changes or a different cwd could select another binary.
+        ambient_path = current_env.get("PATH", "")
+        current_ambient = (
+            selected_command
+            if selected_path and selected_path == ambient_path
+            else _find_executable(name, ambient_path)
+        )
         resolved_ambient = (
             _realpath(current_ambient, realpaths)
             if current_ambient is not None

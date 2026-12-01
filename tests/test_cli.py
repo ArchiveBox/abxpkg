@@ -2522,6 +2522,7 @@ def test_env_warm_process_avoids_provider_imports_and_invalidates_inputs(
     assert warm.stdout == cold.stdout
     assert "pydantic" not in warm.stderr
     assert "abxpkg.click_cli" not in warm.stderr
+    assert "hashlib" not in warm.stderr
     # The provider-only command persists the same exec_plan representation
     # as run/load and exports a delta onto each caller's current environment.
     plan = load_derived_cache(tmp_path / "lib" / "cache" / "derived.env")["env"][
