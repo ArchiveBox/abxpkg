@@ -178,7 +178,9 @@ function start() {
     const frame = document.createElement('iframe');
     frame.title = `${engines[platform].name} ${engines[platform].title} virtual machine`;
     frame.src = engines[platform].url;
-    frame.allow = 'fullscreen; clipboard-read; clipboard-write';
+    // On browsers implementing this policy, booting cannot steal focus from
+    // the input or Apps menu. Clicking/tabbing into the VM still works.
+    frame.allow = "fullscreen; clipboard-read; clipboard-write; focus-without-user-activation 'none'";
     frame.allowFullscreen = true;
     $('vm-container').append(frame);
     frames.set(platform, frame);

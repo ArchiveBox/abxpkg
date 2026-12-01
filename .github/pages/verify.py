@@ -135,12 +135,14 @@ def verify(output, evidence):
                     expect(page.locator(".abx-footer-column")).to_have_count(3)
                     expect(header.locator(".abx-cta")).to_be_visible()
                     menu = header.locator(".abx-apps")
-                    menu.locator("summary").focus()
-                    page.keyboard.press("Enter")
+                    menu.locator("summary").press("Enter")
                     expect(menu).to_have_attribute("open", "")
                     expect(menu.locator("a").first).to_be_visible()
                     assert_menu_unobscured(menu)
-                    page.keyboard.press("Escape")
+                    # Hosted terminals can autofocus while booting. Target
+                    # the menu control so this tests its keyboard behavior,
+                    # rather than sending Escape into a different document.
+                    menu.locator("summary").press("Escape")
                     expect(menu).not_to_have_attribute("open", "")
                     menu.locator("summary").click()
                     box = header.bounding_box()
