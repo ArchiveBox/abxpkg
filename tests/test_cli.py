@@ -27,7 +27,7 @@ from click.testing import CliRunner
 
 import abxpkg.cli as cli_module
 from abxpkg import PROVIDER_CLASS_BY_INSTALLER_BIN, EnvProvider, PnpmProvider
-from abxpkg.config import load_derived_cache, save_derived_cache
+from abxpkg.config import apply_exec_env, load_derived_cache, save_derived_cache
 
 
 def test_cli_max_version_rejects_warm_run_and_installs_exact_version(tmp_path):
@@ -2515,6 +2515,7 @@ def test_env_warm_process_avoids_provider_imports_and_invalidates_inputs(
         **os.environ,
         "ABXPKG_LIB_DIR": str(tmp_path / "lib"),
         "ABXPKG_NO_CACHE": "0",
+        "NODE_PATH": str(tmp_path / "original-modules"),
     }
     if provider_names is None:
         env.pop("ABXPKG_BINPROVIDERS", None)
@@ -2559,7 +2560,21 @@ def test_env_warm_process_avoids_provider_imports_and_invalidates_inputs(
 
     changed = run({**env, "NODE_PATH": str(tmp_path / "modules")})
     assert "abxpkg.click_cli" in changed.stderr
-    assert json.loads(changed.stdout) != json.loads(warm.stdout)
+    # env --json emits a delta, which can be identical for two nonempty
+    # caller paths. Verify the resulting environments, including each caller's
+    # path, rather than incorrectly requiring different append instructions.
+    warm_env = dict(env)
+    changed_env = {**env, "NODE_PATH": str(tmp_path / "modules")}
+    apply_exec_env(json.loads(warm.stdout), warm_env)
+    apply_exec_env(json.loads(changed.stdout), changed_env)
+    warm_paths = warm_env["NODE_PATH"].split(os.pathsep)
+    changed_paths = changed_env["NODE_PATH"].split(os.pathsep)
+    assert warm_paths[0] == str(tmp_path / "original-modules")
+    assert changed_paths[0] == str(tmp_path / "modules")
+    assert warm_paths[1:] == changed_paths[1:]
+    assert str(tmp_path / "lib" / "npm" / "node_modules") in changed_paths
+    assert "" not in changed_paths
+    assert "" not in warm_paths
     fresh = run({**env, "ABXPKG_NO_CACHE": "1"})
     assert "abxpkg.click_cli" in fresh.stderr
 

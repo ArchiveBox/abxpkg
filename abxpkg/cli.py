@@ -1209,7 +1209,10 @@ def _render_env_delta_value(
         if after.startswith(before):
             suffix = after[len(before) :]
             if suffix:
-                return f":{suffix}"
+                # A path suffix already starts with its separator. Adding a
+                # second colon creates an empty entry when applying the delta,
+                # which can unintentionally add the current directory to PATH.
+                return suffix if suffix.startswith(":") else f":{suffix}"
     return after
 
 
