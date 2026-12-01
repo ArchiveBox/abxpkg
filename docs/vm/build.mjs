@@ -28,7 +28,15 @@ const image = join(cache, 'image/abxpkg.erofs');
 const hash = createHash('sha256');
 for await (const chunk of createReadStream(image)) hash.update(chunk);
 const digest = hash.digest('hex');
-await copyFile(image, join(output, `abxpkg-${digest}.erofs`));
+// Pages' CDN can fail a cold range request against the entire large image.
+// Publish bounded files without changing the disk bytes or snapshot identity;
+// the browser still uses Unkernel's strict range reader inside each part.
+const partSize = 16 * 1024 * 1024;
+const imageSize = (await stat(image)).size;
+for (let offset = 0; offset < imageSize; offset += partSize) {
+  await writeFile(join(output, `abxpkg-${digest}.erofs.${offset / partSize}`),
+    createReadStream(image, { start: offset, end: Math.min(offset + partSize, imageSize) - 1 }));
+}
 await cp(join(here, 'node_modules/unkernel/dist'), join(output, 'unkernel'), { recursive: true });
 await copyFile(join(here, 'node_modules/@xterm/xterm/lib/xterm.mjs'), join(output, 'xterm.mjs'));
 await copyFile(join(here, 'node_modules/@xterm/xterm/css/xterm.css'), join(output, 'xterm.css'));
@@ -122,6 +130,10 @@ try {
     if (result.exitCode !== 0 || !result.stdout.includes('install')) throw new Error('Restored CLI failed');
   } finally { restored.stop(); }
   for (const name of ['worker.js', 'terminal.js']) {
-    await writeFile(join(output, name), (await readFile(join(here, name), 'utf8')).replaceAll('__IMAGE_SHA256__', digest));
+    await writeFile(join(output, name), (await readFile(join(here, name), 'utf8')).replaceAll('__IMAGE_SHA256__', digest)
+      .replaceAll('__IMAGE_BYTES__', String(imageSize))
+      .replaceAll('__IMAGE_PART_BYTES__', String(partSize))
+      .replaceAll('__SNAPSHOT_BYTES__', String(bytes.length))
+      .replaceAll('__KERNEL_BYTES__', String((await stat(join(output, 'unkernel/unkernel.wasm'))).size)));
   }
 } finally { vm.stop(); base.close(); }

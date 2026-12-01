@@ -94,6 +94,21 @@ def verify(output, evidence):
                         expect(
                             guest.locator(".xterm-accessibility-tree"),
                         ).to_contain_text("Uninstall a binary", timeout=60000)
+                        expect(guest.locator("#loading")).to_be_hidden()
+                        expect(guest.locator("#error")).to_be_hidden()
+                        expect(guest.locator(".window-controls i")).to_have_count(3)
+                        if width >= 800:
+                            # The complete saved help and live prompt fit together;
+                            # a screenshot of its first lines alone hid boot errors.
+                            expect(
+                                guest.locator(".xterm-accessibility-tree"),
+                            ).to_contain_text("$ abxpkg --help")
+                            expect(
+                                guest.locator(".xterm-accessibility-tree"),
+                            ).to_contain_text("Show the package version report")
+                            bounds = page.locator(".hero-vm").bounding_box()
+                            assert bounds is not None and bounds["height"] >= 650
+
                         terminal = guest.locator(".xterm-helper-textarea")
                         terminal.focus()
                         terminal.press_sequentially(

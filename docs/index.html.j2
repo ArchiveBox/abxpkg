@@ -42,7 +42,7 @@
         font-family: var(--ab-font-sans);
       }
 
-      .hero-vm { height: 50svh; min-height: 260px; margin-top: var(--ab-s-6); background: #15111c; border: 1px solid var(--ab-rule-strong); border-radius: var(--ab-r-1); overflow: hidden; }
+      .hero-vm { height: calc(50svh + 200px); min-height: 650px; margin-top: var(--ab-s-6); background: #15111c; border: 1px solid var(--ab-rule-strong); border-radius: 12px; box-shadow: 0 18px 48px #24152d20, 0 2px 6px #24152d18; overflow: hidden; }
       .hero-vm iframe { display: block; width: 100%; height: 100%; border: 0; }
       .hero-vm iframe.expanded { position: fixed; inset: 0; z-index: 1000; height: 100dvh; }
       .hero-vm-credit { max-width: none; margin: 8px 0 0; color: var(--ab-fg-muted); font-size: 12px; text-align: right; }
@@ -100,40 +100,6 @@
         background: var(--ab-bg-sunken);
         border: 1px solid var(--ab-rule);
         border-radius: var(--ab-r-1);
-      }
-
-      .hero__stats {
-        display: grid;
-        grid-template-columns: repeat(3, minmax(0, 240px));
-        gap: var(--ab-s-3);
-        margin-top: var(--ab-s-6);
-      }
-
-      .stat {
-        border: 1px solid var(--ab-rule-strong);
-        background: var(--ab-bg-elev);
-        padding: var(--ab-s-4);
-        min-height: 104px;
-        display: flex;
-        flex-direction: column;
-        justify-content: space-between;
-      }
-
-      .stat strong {
-        display: block;
-        font-family: var(--ab-font-serif);
-        font-size: clamp(30px, 3vw, 44px);
-        line-height: 1;
-        letter-spacing: -0.03em;
-        color: var(--ab-fg);
-      }
-
-      .stat span {
-        font-family: var(--ab-font-label);
-        font-size: var(--ab-size-xs);
-        letter-spacing: 0.18em;
-        text-transform: uppercase;
-        color: var(--ab-fg-muted);
       }
 
       .hero-example {
@@ -780,10 +746,6 @@
           flex-wrap: wrap;
         }
 
-        .hero__stats {
-          grid-template-columns: 1fr;
-        }
-
         .catalog-toolbar {
           position: static;
         }
@@ -848,20 +810,6 @@
               </div>
               <div class="hero__support">
                 <code>apt</code><code>brew</code><code>pip</code><code>uv</code><code>npm</code><code>pnpm</code><code>yarn</code><code>bun</code><code>deno</code><code>cargo</code><code>gem</code><code>goget</code><code>nix</code><code>docker</code><code>bash</code><code>chromewebstore</code><code>puppeteer</code><code>playwright</code><code>pyinfra</code><code>ansible</code><code>env</code>
-              </div>
-              <div class="hero__stats">
-                <div class="stat">
-                  <span>BinProviders</span>
-                  <strong>{{ site.provider_count }}</strong>
-                </div>
-                <div class="stat">
-                  <span>Config Fields</span>
-                  <strong>{{ site.field_count }}</strong>
-                </div>
-                <div class="stat">
-                  <span>Env Vars</span>
-                  <strong>{{ site.env_var_count }}</strong>
-                </div>
               </div>
             </div>
           </div>

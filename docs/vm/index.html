@@ -10,16 +10,18 @@
 </head>
 <body>
   <header>
+    <span class="window-controls" aria-hidden="true"><i></i><i></i><i></i></span>
     <strong>abxpkg</strong>
     <div id="connection">
       <div id="loading">
         <progress id="progress" max="1" aria-label="Loading VM"></progress>
-        <div class="progress-metrics"><span id="speed">— MB/s</span><span id="eta">ETA —</span></div>
+        <div class="progress-metrics"><span id="speed">0 MB/s</span><span id="eta"></span></div>
       </div>
       <span id="status" role="status" hidden></span>
     </div>
     <button id="fullscreen" type="button">Full screen</button><button id="restart" type="button">Restart</button>
   </header>
+  <p id="error" role="alert" hidden></p>
   <main id="terminal" aria-label="Linux terminal"></main>
 </body>
 </html>

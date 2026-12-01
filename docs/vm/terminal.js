@@ -9,12 +9,40 @@ fit.fit();
 let worker;
 let bootId = 0;
 let ready = false;
+let fitStartup = true;
 const status = document.getElementById('status');
 const loading = document.getElementById('loading');
 const progress = document.getElementById('progress');
 const speed = document.getElementById('speed');
 const eta = document.getElementById('eta');
+const error = document.getElementById('error');
+let progressTimer;
+function fitHelp() {
+  // Size the embedded desktop window from xterm's actual rendered transcript,
+  // including wrapped lines, leaving room beneath the shell prompt. Mobile
+  // retains a scrollable terminal instead of stretching the page many screens.
+  const frame = window.frameElement;
+  if (frame?.parentElement.classList.contains('hero-vm') && window.innerWidth >= 800) {
+    const buffer = terminal.buffer.active;
+    const rowHeight = document.querySelector('.xterm-screen').clientHeight / terminal.rows;
+    const height = (buffer.baseY + buffer.cursorY + 5) * rowHeight + 82;
+    frame.parentElement.style.minHeight = `${Math.max(650, parseFloat(frame.parentElement.style.minHeight) || 0, Math.ceil(height))}px`;
+    fit.fit();
+  }
+  terminal.scrollToBottom();
+}
+function fail(message) {
+  ready = false;
+  terminal.options.disableStdin = true;
+  worker?.terminate();
+  showStatus('VM could not start');
+  // Errors belong outside scrollback: a saved help transcript can otherwise
+  // leave the real failure out of view and look like an unresponsive shell.
+  error.textContent = message;
+  error.hidden = false;
+}
 function showStatus(text) {
+  clearInterval(progressTimer);
   loading.hidden = true;
   status.hidden = false;
   status.textContent = text;
@@ -24,19 +52,42 @@ function boot() {
   worker?.terminate();
   terminal.reset();
   ready = false;
+  fitStartup = true;
   terminal.options.disableStdin = true;
+  clearInterval(progressTimer);
+  error.hidden = true;
   status.hidden = true;
   loading.hidden = false;
   progress.removeAttribute('value');
-  speed.textContent = '— MB/s';
-  eta.textContent = 'ETA —';
+  speed.hidden = false;
+  speed.textContent = '0 MB/s';
+  eta.textContent = '';
+  let transfer = { loaded: 0, total: 0, elapsed: 0 };
+  let startupAt = 0;
+  let updatedAt = performance.now();
+  progressTimer = setInterval(() => {
+    if (startupAt) {
+      // Startup has no byte total. Show actual elapsed time instead of a
+      // stale download rate or a made-up countdown after transfer completes.
+      speed.hidden = true;
+      eta.textContent = `${Math.floor((performance.now() - startupAt) / 1000)}s elapsed`;
+      return;
+    }
+    const elapsed = transfer.elapsed + (performance.now() - updatedAt) / 1000;
+    const rate = elapsed > 0 ? transfer.loaded / elapsed : 0;
+    speed.textContent = `${(rate / 1048576).toFixed(1)} MB/s`;
+    if (rate && transfer.total) {
+      const seconds = Math.max(0, Math.ceil((transfer.total - transfer.loaded) / rate));
+      eta.textContent = `ETA ${seconds < 60 ? `${seconds}s` : `${Math.ceil(seconds / 60)}m`}`;
+    }
+  }, 250);
   let liveOutput = false;
   // This is the exact PTY output captured with the snapshot, so the completed
   // help session can paint while the larger VM downloads. Replace it
   // with the live PTY's replay before accepting any keyboard input.
   fetch(new URL('./abxpkg-__IMAGE_SHA256__.ansi', import.meta.url))
     .then((response) => { if (!response.ok) throw new Error('No saved terminal'); return response.text(); })
-    .then((text) => { if (id === bootId && !liveOutput) terminal.write(text); })
+    .then((text) => { if (id === bootId && !liveOutput) terminal.write(text, fitHelp); })
     .catch(() => {});
   // A dedicated worker keeps emulated package-manager work off the homepage's
   // UI thread, without requiring isolation headers GitHub Pages cannot set.
@@ -47,29 +98,23 @@ function boot() {
     if (id !== bootId) return;
     if (data.type === 'output') {
       if (!liveOutput) { terminal.reset(); liveOutput = true; }
-      terminal.write(data.bytes);
+      terminal.write(data.bytes, () => { if (fitStartup) fitHelp(); });
     }
     if (data.type === 'progress') {
-      // ETA describes the measured transfer. Restore/compilation has no byte
-      // total, so use an indeterminate bar there instead of inventing an ETA.
-      const rate = data.elapsed > 0 ? data.loaded / data.elapsed : 0;
-      if (rate) speed.textContent = `${(rate / 1048576).toFixed(1)} MB/s`;
-      if (data.total > 0 && !data.downloaded) {
-        progress.value = Math.min(1, data.loaded / data.total);
-        const seconds = rate ? Math.ceil((data.total - data.loaded) / rate) : null;
-        eta.textContent = seconds === null ? 'ETA —' : `ETA ${seconds < 60 ? `${seconds}s` : `${Math.ceil(seconds / 60)}m`}`;
-      } else {
-        progress.removeAttribute('value');
-        eta.textContent = 'ETA —';
+      transfer = data;
+      updatedAt = performance.now();
+      if (data.total > 0) progress.value = Math.min(1, data.loaded / data.total);
+      if ((data.downloaded || data.loaded >= data.total) && data.total > 0 && !startupAt) {
+        startupAt = performance.now();
       }
     }
     if (data.type === 'ready') { ready = true; terminal.options.disableStdin = false; showStatus('Linux · arm64'); }
-    if (data.type === 'error') { showStatus('VM could not start'); terminal.writeln(`\r\n${data.message}`); }
+    if (data.type === 'error') fail(data.message);
   };
-  worker.onerror = (event) => { showStatus('VM could not start'); terminal.writeln(`\r\n${event.message}`); };
+  worker.onerror = (event) => { if (id === bootId) fail(event.message); };
   worker.postMessage({ type: 'boot', cols: terminal.cols, rows: terminal.rows });
 }
-terminal.onData((text) => { if (ready) worker.postMessage({ type: 'input', text }); });
+terminal.onData((text) => { if (ready) { fitStartup = false; worker.postMessage({ type: 'input', text }); } });
 new ResizeObserver(() => { fit.fit(); worker?.postMessage({ type: 'resize', cols: terminal.cols, rows: terminal.rows }); }).observe(document.getElementById('terminal'));
 document.getElementById('restart').addEventListener('click', boot);
 document.getElementById('fullscreen').addEventListener('click', async () => {

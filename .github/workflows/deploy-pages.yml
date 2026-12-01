@@ -66,9 +66,9 @@ jobs:
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ${{ runner.temp }}/abxpkg-vm-build
-          # Rebuild for every library/VM setup change. Exclude generated files
-          # so installing the SDK or importing Python cannot change the key.
-          key: abxpkg-vm-${{ hashFiles('abxpkg/**', 'docs/vm/**', 'pyproject.toml', 'uv.lock', 'README.md', 'LICENSE', '.github/workflows/deploy-pages.yml', '!abxpkg/**/__pycache__/**', '!docs/vm/node_modules/**') }}
+          # Rebuild for library, image setup and SDK changes. UI-only edits
+          # reuse the filesystem; the prebooted snapshot is always regenerated.
+          key: abxpkg-vm-${{ hashFiles('abxpkg/**', 'docs/vm/Dockerfile*', 'docs/vm/build.mjs', 'docs/vm/package*.json', 'pyproject.toml', 'uv.lock', 'README.md', 'LICENSE', '.github/workflows/deploy-pages.yml', '!abxpkg/**/__pycache__/**', '!docs/vm/node_modules/**') }}
       - name: Build and verify prebooted VM
         env:
           ABXPKG_VM_BUILD_DIR: ${{ runner.temp }}/abxpkg-vm-build
