@@ -5,3 +5,4 @@
 !abxpkg/
 !abxpkg/**
 **/__pycache__
+!docs/vm/*.crt
