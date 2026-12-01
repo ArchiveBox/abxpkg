@@ -23,7 +23,7 @@ from rich.text import Text
 from rich.theme import Theme
 
 from .base_types import DEFAULT_ABXPKG_LIB_DIR
-from .exceptions import ABXPkgError
+from .exceptions import ABXPkgError, BinProviderUnavailableError
 from .logging import (
     RICH_INSTALLED,
     configure_logging,
@@ -43,6 +43,9 @@ from .cli import (
     normalize_binary_overrides,
     parse_script_metadata as _parse_script_metadata,
     warm_run_context,
+    render_env_delta_values,
+    render_env_assignment_lines,
+    _render_env_delta_value,
 )
 
 if TYPE_CHECKING:
@@ -1545,69 +1548,6 @@ def build_runtime_exec_env(
     )
 
 
-def _render_env_delta_value(
-    before: str | None,
-    after: str,
-) -> str | None:
-    if before == after:
-        return None
-    if before:
-        if after.endswith(before):
-            prefix = after[: -len(before)]
-            if prefix:
-                return prefix
-        if after.startswith(before):
-            suffix = after[len(before) :]
-            if suffix:
-                return f":{suffix}"
-    return after
-
-
-def render_env_delta_values(
-    base_env: dict[str, str],
-    final_env: dict[str, str],
-) -> dict[str, str]:
-    changed_values: dict[str, str] = {}
-    for key, value in final_env.items():
-        rendered = _render_env_delta_value(base_env.get(key), value)
-        if rendered is not None:
-            changed_values[key] = rendered
-
-    ordered_keys = [
-        *(["VIRTUAL_ENV"] if "VIRTUAL_ENV" in changed_values else []),
-        *(["PATH"] if "PATH" in changed_values else []),
-        *sorted(key for key in changed_values if key not in {"VIRTUAL_ENV", "PATH"}),
-    ]
-    return {key: changed_values[key] for key in ordered_keys}
-
-
-def render_env_assignment_lines(
-    base_env: dict[str, str],
-    final_env: dict[str, str],
-    *,
-    prefix: str = "",
-) -> list[str]:
-    def render_assignment_value(value: str) -> str:
-        if value and re.fullmatch(r"[A-Za-z0-9_./,:@%+=-]+", value):
-            return value
-        escaped = (
-            value.replace("\\", "\\\\")
-            .replace('"', '\\"')
-            .replace("$", "\\$")
-            .replace("`", "\\`")
-            .replace("\n", "\\n")
-            .replace("\r", "\\r")
-            .replace("\t", "\\t")
-        )
-        return f'"{escaped}"'
-
-    changed_values = render_env_delta_values(base_env, final_env)
-    return [
-        f"{prefix}{key}={render_assignment_value(changed_values[key])}"
-        for key in changed_values
-    ]
-
-
 def render_activate_lines(
     base_env: dict[str, str],
     final_env: dict[str, str],
@@ -1706,6 +1646,8 @@ def build_command_exec_env(
             version_timeout=options.version_timeout,
         )
         exec_env_providers: list[BinProvider] = []
+        cacheable = not options.no_cache
+        resolution_binaries: list[tuple[str, Path, BinProvider]] = []
 
         def append_provider(provider: BinProvider | None) -> None:
             if provider is None:
@@ -1729,22 +1671,121 @@ def build_command_exec_env(
                     installer_binary = provider.INSTALLER_BINARY(
                         no_cache=options.no_cache,
                     )
+            except BinProviderUnavailableError:
+                # Absence is stable until a searched directory or configuration
+                # changes; both are included in the env cache's evidence.
+                installer_binary = None
             except Exception:
                 installer_binary = None
+                cacheable = False
             append_provider(
                 installer_binary.loaded_binprovider if installer_binary else None,
             )
+            if (
+                installer_binary
+                and installer_binary.loaded_abspath
+                and installer_binary.loaded_binprovider
+            ):
+                resolution_binaries.append(
+                    (
+                        installer_binary.name,
+                        installer_binary.loaded_abspath,
+                        installer_binary.loaded_binprovider,
+                    ),
+                )
             try:
                 installed_binaries = provider.installed_binaries()
             except Exception:
                 installed_binaries = []
+                cacheable = False
             for binary in installed_binaries:
                 append_provider(binary.loaded_binprovider or provider)
+                if binary.loaded_abspath:
+                    resolution_binaries.append(
+                        (
+                            binary.name,
+                            binary.loaded_abspath,
+                            binary.loaded_binprovider or provider,
+                        ),
+                    )
 
-        return build_provider_exec_env(
+        final_env = build_provider_exec_env(
             providers=exec_env_providers,
             base_env=env,
         )
+
+        context = warm_run_context(options, None, env) if cacheable else None
+        if context is not None:
+            from . import EnvProvider
+            from .config import _load_trusted_derived_cache
+
+            # The assembled environment uses the same plans and mutation lock
+            # as executable requests. Keep it outside provider directories so
+            # saving it cannot change the provider evidence it fingerprints.
+            cache_root = options.lib_dir / "cache"
+            try:
+                cache_root.mkdir(parents=True, exist_ok=True)
+            except OSError:
+                return final_env
+            cache_provider = EnvProvider(install_root=cache_root)
+            with cache_provider.mutation_lock():
+                paths: set[Path] = {Path(__file__).parent, Path(sys.executable)}
+                paths.update(Path(__file__).parent.rglob("*.py"))
+                paths.update(Path(path) for path in sys.path if path)
+                for provider in exec_env_providers:
+                    paths.update(
+                        Path(path) for path in provider.PATH.split(os.pathsep) if path
+                    )
+                    for path in (
+                        provider.install_root,
+                        provider.bin_dir,
+                        provider.derived_env_path,
+                    ):
+                        if path is not None:
+                            paths.add(path)
+                    derived = provider.derived_env_path
+                    if derived is not None and derived.exists():
+                        records = _load_trusted_derived_cache(str(derived))
+                        if not records:
+                            cacheable = False
+                        for record in records.values():
+                            if not isinstance(record, dict):
+                                cacheable = False
+                                continue
+                            fingerprints = record.get("fingerprint", [])
+                            if not isinstance(fingerprints, list):
+                                cacheable = False
+                                continue
+                            for fingerprint in fingerprints:
+                                if isinstance(fingerprint, dict) and isinstance(
+                                    fingerprint.get("path"),
+                                    str,
+                                ):
+                                    paths.add(Path(fingerprint["path"]))
+                # Missing managers still affect env: fingerprint the nearest
+                # existing directory so later installations invalidate absence.
+                # Parents also catch new entries and retargeted symlinks.
+                evidence: set[Path] = set()
+                for path in paths:
+                    for candidate in (path, path.parent):
+                        while not candidate.exists() and candidate != candidate.parent:
+                            candidate = candidate.parent
+                        evidence.add(candidate)
+                if cache_provider.install_root in evidence:
+                    cacheable = False
+                if cacheable:
+                    cache_provider.write_cached_exec_plan(
+                        None,
+                        None,
+                        exec_provider=None,
+                        run_context=context,
+                        runtime_providers=exec_env_providers,
+                        base_env=env,
+                        exec_env=final_env,
+                        extra_fingerprint_paths=evidence,
+                        resolution_binaries=resolution_binaries,
+                    )
+        return final_env
 
     for binary_name in names:
         binary, _ = resolve_runtime_binary(

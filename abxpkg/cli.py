@@ -407,7 +407,7 @@ def _script_cache_context(
 
 def warm_run_context(
     options: Any,
-    binary_name: str,
+    binary_name: str | None,
     env: Mapping[str, str] | None = None,
 ) -> str | None:
     """Return the canonical context for CLI runs eligible for direct cache exec."""
@@ -436,6 +436,17 @@ def warm_run_context(
         "provider_names": list(options.provider_names),
         "abxpkg_env": abxpkg_cache_env(os.environ if env is None else env),
     }
+    if binary_name is None:
+        if not (os.environ if env is None else env).get("ABXPKG_LIB_DIR"):
+            return None
+        # Environment plans depend on the importing runtime and cwd even when
+        # no particular executable was requested. Never share them with runs.
+        context.update(
+            command="env",
+            cwd=os.getcwd(),
+            runtime_prefix=sys.prefix,
+            runtime_executable=sys.executable,
+        )
     if binary_name in {"python", "python3"} and "env" in options.provider_names:
         context["runtime_prefix"] = os.path.abspath(sys.prefix)
     return json.dumps(
@@ -451,10 +462,11 @@ def _parse_warm_argv(
     lib_dir: str | None = None
     provider_names: str | None = None
     command: str | None = None
+    env_args: list[str] = []
     i = 0
     while i < len(argv):
         token = argv[i]
-        if command is None and token in {"load", "run", "exec"}:
+        if command is None and token in {"load", "run", "exec", "env"}:
             command = token
             i += 1
             continue
@@ -470,10 +482,18 @@ def _parse_warm_argv(
             else:
                 provider_names = value
             continue
+        if command == "env":
+            if token != "--json":
+                return None
+            env_args.append(token)
+            i += 1
+            continue
         if token.startswith("-") or command is None:
             return None
         return command, lib_dir, provider_names, token, argv[i + 1 :]
-    return None
+    return (
+        (command, lib_dir, provider_names, "", env_args) if command == "env" else None
+    )
 
 
 def _script_request(
@@ -738,7 +758,10 @@ def _validated_cached_plan(
 ) -> tuple[str, dict[str, str]] | None:
     from .config import _validated_cached_plan as validate
 
-    return validate(raw_plan, run_context, base_env=base_env, cwd=cwd)
+    validated = validate(raw_plan, run_context, base_env=base_env, cwd=cwd)
+    if validated is None or validated[0] is None:
+        return None
+    return validated[0], validated[1]
 
 
 def _cached_plan_target(
@@ -983,7 +1006,12 @@ def _run_cached(argv: list[str]) -> int | None:
     if parsed is None:
         return None
     command, raw_lib_dir, raw_provider_names, binary_name, binary_args = parsed
-    if command not in {"run", "exec"}:
+    if command not in {"run", "exec", "env"}:
+        return None
+    if command == "env" and any(
+        value is not None and _none_or_stripped(value) is None
+        for value in (raw_lib_dir, os.environ.get("ABXPKG_LIB_DIR"))
+    ):
         return None
     lib_dir = _resolve_lib_dir(raw_lib_dir)
 
@@ -1008,10 +1036,40 @@ def _run_cached(argv: list[str]) -> int | None:
 
     context = warm_run_context(
         ScriptOptions(lib_dir=lib_dir, provider_names=provider_names),
-        binary_name,
+        None if command == "env" else binary_name,
     )
     if context is None:
         return None
+
+    if command == "env":
+        from .config import _load_trusted_derived_cache, _validated_cached_plan
+
+        cache = _load_trusted_derived_cache(
+            os.path.join(lib_dir, "cache", "derived.env"),
+        )
+        record = cache.get("env")
+        if not isinstance(record, dict):
+            return None
+        validated = _validated_cached_plan(
+            record.get("exec_plan"),
+            context,
+            require_executable=False,
+        )
+        if validated is None or validated[0] is not None:
+            return None
+        final_env = validated[1]
+        if "--json" in binary_args:
+            print(
+                json.dumps(
+                    render_env_delta_values(dict(os.environ), final_env),
+                    indent=2,
+                ),
+            )
+        else:
+            lines = render_env_assignment_lines(dict(os.environ), final_env)
+            if lines:
+                print("\n".join(lines))
+        return 0
 
     for record in _cached_records(lib_dir, provider_names, binary_name):
         result = _exec_cached_plan(
@@ -1131,6 +1189,69 @@ def resolve_script_exec(
         return None
     # The wrapper reports PWD from getcwd(), which is the physical path.
     return _cached_script_target(script_parsed, exec_env, os.path.realpath(cwd))
+
+
+def _render_env_delta_value(
+    before: str | None,
+    after: str,
+) -> str | None:
+    if before == after:
+        return None
+    if before:
+        if after.endswith(before):
+            prefix = after[: -len(before)]
+            if prefix:
+                return prefix
+        if after.startswith(before):
+            suffix = after[len(before) :]
+            if suffix:
+                return f":{suffix}"
+    return after
+
+
+def render_env_delta_values(
+    base_env: dict[str, str],
+    final_env: dict[str, str],
+) -> dict[str, str]:
+    changed_values: dict[str, str] = {}
+    for key, value in final_env.items():
+        rendered = _render_env_delta_value(base_env.get(key), value)
+        if rendered is not None:
+            changed_values[key] = rendered
+
+    ordered_keys = [
+        *(["VIRTUAL_ENV"] if "VIRTUAL_ENV" in changed_values else []),
+        *(["PATH"] if "PATH" in changed_values else []),
+        *sorted(key for key in changed_values if key not in {"VIRTUAL_ENV", "PATH"}),
+    ]
+    return {key: changed_values[key] for key in ordered_keys}
+
+
+def render_env_assignment_lines(
+    base_env: dict[str, str],
+    final_env: dict[str, str],
+    *,
+    prefix: str = "",
+) -> list[str]:
+    def render_assignment_value(value: str) -> str:
+        if value and re.fullmatch(r"[A-Za-z0-9_./,:@%+=-]+", value):
+            return value
+        escaped = (
+            value.replace("\\", "\\\\")
+            .replace('"', '\\"')
+            .replace("$", "\\$")
+            .replace("`", "\\`")
+            .replace("\n", "\\n")
+            .replace("\r", "\\r")
+            .replace("\t", "\\t")
+        )
+        return f'"{escaped}"'
+
+    changed_values = render_env_delta_values(base_env, final_env)
+    return [
+        f"{prefix}{key}={render_assignment_value(changed_values[key])}"
+        for key in changed_values
+    ]
 
 
 def main() -> None:

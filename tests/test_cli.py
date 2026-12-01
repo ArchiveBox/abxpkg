@@ -2488,6 +2488,83 @@ def test_env_reuses_validated_installer_without_running_version_commands(
     )
 
 
+@pytest.mark.parametrize("provider_names", ["env,pip,npm", None])
+def test_env_warm_process_avoids_provider_imports_and_invalidates_inputs(
+    tmp_path,
+    provider_names,
+):
+    env = {
+        **os.environ,
+        "ABXPKG_LIB_DIR": str(tmp_path / "lib"),
+        "ABXPKG_NO_CACHE": "0",
+    }
+    if provider_names is None:
+        env.pop("ABXPKG_BINPROVIDERS", None)
+    else:
+        env["ABXPKG_BINPROVIDERS"] = provider_names
+    command = [
+        sys.executable,
+        "-X",
+        "importtime",
+        "-c",
+        "from abxpkg.cli import main; main()",
+        "env",
+        "--json",
+    ]
+
+    def run(caller_env):
+        result = subprocess.run(command, env=caller_env, capture_output=True, text=True)
+        assert result.returncode == 0, result.stderr
+        return result
+
+    cold = run(env)
+    warm = run(env)
+    assert warm.stdout == cold.stdout
+    assert "pydantic" not in warm.stderr
+    assert "abxpkg.click_cli" not in warm.stderr
+    # The provider-only command persists the same exec_plan representation
+    # as run/load and exports a delta onto each caller's current environment.
+    plan = load_derived_cache(tmp_path / "lib" / "cache" / "derived.env")["env"][
+        "exec_plan"
+    ]
+    assert isinstance(plan, dict)
+    assert plan["abspath"] is None
+    assert plan["fingerprint"]
+    assert plan["resolutions"]
+    assert "env_base" in plan and "cache_context_env" in plan
+    unrelated = run({**env, "TERM": "dumb", "SHLVL": "7"})
+    assert "abxpkg.click_cli" not in unrelated.stderr
+    assert unrelated.stdout == cold.stdout
+    changed_home = run({**env, "HOME": str(tmp_path)})
+    assert "abxpkg.click_cli" in changed_home.stderr
+
+    changed = run({**env, "NODE_PATH": str(tmp_path / "modules")})
+    assert "abxpkg.click_cli" in changed.stderr
+    assert json.loads(changed.stdout) != json.loads(warm.stdout)
+    fresh = run({**env, "ABXPKG_NO_CACHE": "1"})
+    assert "abxpkg.click_cli" in fresh.stderr
+
+    # A package-manager cache update must invalidate the assembled environment,
+    # even when the CLI arguments and caller's environment have not changed.
+    run(env)
+    derived = tmp_path / "lib" / "env" / "derived.env"
+    derived.write_text(derived.read_text() + "\n")
+    invalidated = run(env)
+    assert "abxpkg.click_cli" in invalidated.stderr
+    assert json.loads(invalidated.stdout) == json.loads(cold.stdout)
+
+    # Untrusted cache files must never supply shell assignments to callers.
+    cache_file = tmp_path / "lib" / "cache" / "derived.env"
+    save_derived_cache(cache_file, {"env": "invalid"})
+    malformed = run(env)
+    assert "abxpkg.click_cli" in malformed.stderr
+    assert malformed.stdout == cold.stdout
+    cache_file.chmod(0o666)
+    untrusted = run(env)
+    assert "abxpkg.click_cli" in untrusted.stderr
+    assert untrusted.stdout == cold.stdout
+
+
 def test_build_command_exec_env_without_names_includes_installers_and_cached_binaries(
     tmp_path,
     test_machine,

@@ -586,9 +586,41 @@ def load_derived_cache(dotenv_path: Path) -> dict[str, dict[str, object]]:
     return load_derived_cache_text(contents) if contents is not None else {}
 
 
+def _realpath(
+    path: str,
+    resolved: dict[str, str],
+    stat_result: os.stat_result | None = None,
+) -> str:
+    """Share ancestor lookups within one validation, never across cache reads."""
+    path = os.path.expanduser(path)
+    # Collapsing '..' before resolving a symlink can select a different file.
+    # Keep the standard resolver for these uncommon paths.
+    if ".." in path.split(os.path.sep):
+        return os.path.realpath(path)
+    path = os.path.abspath(path)
+    if path in resolved:
+        return resolved[path]
+    parent, name = os.path.split(path)
+    if parent == path:
+        result = os.path.sep
+    else:
+        candidate = os.path.join(_realpath(parent, resolved), name)
+        is_link = (
+            stat.S_ISLNK(stat_result.st_mode)
+            if stat_result is not None
+            else os.path.islink(candidate)
+        )
+        result = os.path.realpath(candidate) if is_link else candidate
+    resolved[path] = result
+    return result
+
+
 def _fingerprints_match(
     raw_fingerprints: object,
     current_fingerprints: object = None,
+    *,
+    exact_timestamps: bool = False,
+    realpaths: dict[str, str] | None = None,
 ) -> bool:
     if not isinstance(raw_fingerprints, list) or not raw_fingerprints:
         return False
@@ -597,6 +629,9 @@ def _fingerprints_match(
         or len(current_fingerprints) != len(raw_fingerprints)
     ):
         return False
+    # Hundreds of cached files share their installation's ancestors. Resolving
+    # each full path separately repeats thousands of lstat calls on every CLI.
+    realpaths = {} if realpaths is None else realpaths
     for index, raw_fingerprint in enumerate(raw_fingerprints):
         if not isinstance(raw_fingerprint, dict):
             return False
@@ -609,11 +644,16 @@ def _fingerprints_match(
             current = current_fingerprints[index]
         else:
             try:
-                stat_result = os.stat(raw_path)
+                # lstat supplies both the fingerprint and symlink evidence for
+                # ordinary files; avoid a second filesystem call per file.
+                link_stat = os.lstat(raw_path)
+                stat_result = (
+                    os.stat(raw_path) if stat.S_ISLNK(link_stat.st_mode) else link_stat
+                )
             except OSError:
                 return False
             current = {
-                "path": os.path.realpath(os.path.expanduser(raw_path)),
+                "path": _realpath(raw_path, realpaths, link_stat),
                 "size": stat_result.st_size,
                 "mtime_ns": stat_result.st_mtime_ns,
                 "mode": stat.S_IMODE(stat_result.st_mode),
@@ -626,9 +666,10 @@ def _fingerprints_match(
             return False
         # OCI/tar exports discard subseconds. Keep exact public metadata, but
         # compare cache timestamps at the precision those filesystems preserve.
-        if {**fingerprint, "mtime_ns": mtime_ns // 1_000_000_000} != {
+        precision = 1 if exact_timestamps else 1_000_000_000
+        if {**fingerprint, "mtime_ns": mtime_ns // precision} != {
             **current,
-            "mtime_ns": current_mtime_ns // 1_000_000_000,
+            "mtime_ns": current_mtime_ns // precision,
         }:
             return False
     return True
@@ -660,6 +701,43 @@ def _file_identity(stat_result: os.stat_result) -> tuple[int, ...]:
     )
 
 
+def _load_trusted_derived_cache(derived_env_path: str) -> dict[str, dict[str, object]]:
+    """Read a cache through the same trust and concurrent-write checks for every CLI."""
+    try:
+        fd = os.open(
+            derived_env_path,
+            os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0),
+        )
+    except OSError:
+        return {}
+    try:
+        before = os.fstat(fd)
+        if (
+            not stat.S_ISREG(before.st_mode)
+            or before.st_uid != os.geteuid()
+            or before.st_mode & 0o022
+        ):
+            return {}
+        identity = _file_identity(before)
+        memo = _DECODED_DERIVED_CACHES.get(derived_env_path)
+        if memo is not None and memo[0] == identity:
+            return memo[1]
+        with os.fdopen(fd, encoding="utf-8") as cache_file:
+            fd = -1
+            contents = cache_file.read()
+            after = os.fstat(cache_file.fileno())
+        if _file_identity(after) != identity:
+            return {}
+        cache = load_derived_cache_text(contents)
+        _DECODED_DERIVED_CACHES[derived_env_path] = (identity, cache)
+        return cache
+    except (OSError, UnicodeError):
+        return {}
+    finally:
+        if fd >= 0:
+            os.close(fd)
+
+
 def _cached_records(
     lib_dir: str | os.PathLike[str],
     provider_names: list[str],
@@ -679,41 +757,7 @@ def _cached_records(
         )
         for provider_root in provider_roots:
             derived_env_path = os.path.join(provider_root, "derived.env")
-            try:
-                fd = os.open(
-                    derived_env_path,
-                    os.O_RDONLY
-                    | getattr(os, "O_NOFOLLOW", 0)
-                    | getattr(os, "O_NONBLOCK", 0),
-                )
-            except OSError:
-                continue
-            try:
-                before = os.fstat(fd)
-                if (
-                    not stat.S_ISREG(before.st_mode)
-                    or before.st_uid != os.geteuid()
-                    or before.st_mode & 0o022
-                ):
-                    continue
-                identity = _file_identity(before)
-                memo = _DECODED_DERIVED_CACHES.get(derived_env_path)
-                if memo is not None and memo[0] == identity:
-                    cache = memo[1]
-                else:
-                    with os.fdopen(fd, encoding="utf-8") as cache_file:
-                        fd = -1
-                        contents = cache_file.read()
-                        after = os.fstat(cache_file.fileno())
-                    if _file_identity(after) != identity:
-                        continue
-                    cache = load_derived_cache_text(contents)
-                    _DECODED_DERIVED_CACHES[derived_env_path] = (identity, cache)
-            except OSError:
-                continue
-            finally:
-                if fd >= 0:
-                    os.close(fd)
+            cache = _load_trusted_derived_cache(derived_env_path)
             for record in cache.values():
                 raw_fingerprints = (
                     record.get("fingerprint") if isinstance(record, dict) else None
@@ -779,18 +823,24 @@ def _validated_cached_plan(
     ignored_env_base_keys: Iterable[str] = (),
     require_executable: bool = True,
     cwd: str | None = None,
-) -> tuple[str, dict[str, str]] | None:
+) -> tuple[str | None, dict[str, str]] | None:
     # Warm plans must prove their inputs still match, not just that a binary
     # exists. Ignoring PATH or venv changes previously reused the wrong runtime.
     # Return stable metadata here; execution alone may peel env/bin aliases.
     if os.getuid() != os.geteuid() or not isinstance(raw_plan, dict):
         return None
     exec_plan = cast(dict[str, object], raw_plan)
+    environment_only = exec_plan.get("abspath") is None
+    realpaths: dict[str, str] = {}
     if (
         exec_plan.get("version") != 7
         or exec_plan.get("run_context") != run_context
         or exec_plan.get("euid") != os.geteuid()
-        or not _fingerprints_match(exec_plan.get("fingerprint"))
+        or not _fingerprints_match(
+            exec_plan.get("fingerprint"),
+            exact_timestamps=environment_only,
+            realpaths=realpaths,
+        )
     ):
         return None
     exec_abspath = exec_plan.get("abspath")
@@ -800,15 +850,21 @@ def _validated_cached_plan(
     cache_context_env = exec_plan.get("cache_context_env")
     resolutions = exec_plan.get("resolutions")
     if (
-        not isinstance(exec_abspath, str)
-        or not os.path.isabs(exec_abspath)
-        or (require_executable and not os.access(exec_abspath, os.X_OK))
+        (environment_only and require_executable)
+        or (
+            not environment_only
+            and (
+                not isinstance(exec_abspath, str)
+                or not os.path.isabs(exec_abspath)
+                or (require_executable and not os.access(exec_abspath, os.X_OK))
+            )
+        )
         or not isinstance(is_script, bool)
         or not isinstance(env, dict)
         or not isinstance(env_base, dict)
         or not isinstance(cache_context_env, dict)
         or not isinstance(resolutions, list)
-        or not resolutions
+        or (not resolutions and not environment_only)
         or any(not isinstance(key, str) for key in env)
         or any(not isinstance(value, str) for value in env.values())
         or any(not isinstance(key, str) for key in env_base)
@@ -842,7 +898,8 @@ def _validated_cached_plan(
         return None
     final_env = dict(current_env)
     final_env.update(typed_env)
-    final_env["PWD"] = os.getcwd() if cwd is None else cwd
+    if not environment_only:
+        final_env["PWD"] = os.getcwd() if cwd is None else cwd
     for raw_resolution in resolutions:
         if not isinstance(raw_resolution, dict):
             return None
@@ -860,21 +917,27 @@ def _validated_cached_plan(
             return None
         if selected_path:
             selected_command = _find_executable(name, selected_path)
-            if selected_command is None or os.path.realpath(
+            if selected_command is None or _realpath(
                 selected_command,
-            ) != os.path.realpath(abspath):
+                realpaths,
+            ) != _realpath(abspath, realpaths):
                 return None
         current_ambient = _find_executable(name, current_env.get("PATH", ""))
         resolved_ambient = (
-            os.path.realpath(current_ambient) if current_ambient is not None else None
+            _realpath(current_ambient, realpaths)
+            if current_ambient is not None
+            else None
         )
-        projected_ambient = is_script and resolved_ambient == os.path.realpath(abspath)
+        projected_ambient = is_script and resolved_ambient == _realpath(
+            abspath,
+            realpaths,
+        )
         if resolved_ambient != ambient_abspath and not projected_ambient:
             return None
     # BinaryService also uses this validation for metadata: its public abspath
     # must remain the stable projection, including on cache hits. Only an exec
     # caller may peel aliases to preserve the launcher's argv[0] semantics.
-    return exec_abspath, final_env
+    return cast(str | None, exec_abspath), final_env
 
 
 def _load_cached_request_projection(
@@ -990,8 +1053,8 @@ def _load_cached_request_projection(
                 ignored_env_base_keys=projection_ignored_env_keys,
                 require_executable=False,
             )
-            if validated is not None:
-                matches.append((record, typed_projection, *validated))
+            if validated is not None and validated[0] is not None:
+                matches.append((record, typed_projection, validated[0], validated[1]))
         if len(matches) > 1:
             return None
         if not matches:

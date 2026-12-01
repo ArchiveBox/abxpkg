@@ -907,8 +907,15 @@ class BinProvider(BaseModel):
         paths: Iterable[Path],
     ) -> list["BinProvider.CacheFingerprint"] | None:
         fingerprints: list["BinProvider.CacheFingerprint"] = []
+        seen: set[Path] = set()
         for path in paths:
             resolved_path = path.expanduser().resolve(strict=False)
+            # Host aliases can add the same executable again after projection.
+            # Its identity is unchanged; duplicate counts must not invalidate a
+            # valid cache and force every subsequent version probe to run again.
+            if resolved_path in seen:
+                continue
+            seen.add(resolved_path)
             try:
                 stat_result = resolved_path.stat()
             except OSError:
@@ -1483,10 +1490,10 @@ class BinProvider(BaseModel):
 
     def _build_cached_exec_plan(
         self,
-        bin_name: BinName,
-        abspath: HostBinPath,
+        bin_name: BinName | None,
+        abspath: HostBinPath | None,
         *,
-        exec_provider: "BinProvider",
+        exec_provider: "BinProvider | None",
         run_context: str,
         plan_key: str | None = None,
         runtime_providers: Iterable["BinProvider"] | None = None,
@@ -1496,7 +1503,8 @@ class BinProvider(BaseModel):
         resolution_binaries: Iterable[tuple[str, HostBinPath, "BinProvider"]] = (),
     ) -> dict[str, object] | None:
         resolved_runtime_providers = list(
-            runtime_providers or exec_provider.exec_env_providers(),
+            runtime_providers
+            or (exec_provider.exec_env_providers() if exec_provider else ()),
         )
         resolved_base_env = dict(base_env or os.environ)
         final_env = (
@@ -1507,15 +1515,20 @@ class BinProvider(BaseModel):
                 base_env=resolved_base_env,
             )
         )
-        target_pw_record = exec_provider.get_pw_record(exec_provider.EUID)
-        final_env.update(
-            {
-                "HOME": target_pw_record.pw_dir,
-                "LOGNAME": target_pw_record.pw_name,
-                "USER": target_pw_record.pw_name,
-            },
-        )
-        managed_env_keys = {"HOME", "LOGNAME", "PATH", "USER"}
+        # Provider-only `env` uses this same plan without an executable target.
+        # It exports configuration in the caller's environment, without a UID
+        # transition or changing HOME to an executable owner's account.
+        managed_env_keys = {"PATH"}
+        if exec_provider is not None:
+            target_pw_record = exec_provider.get_pw_record(exec_provider.EUID)
+            final_env.update(
+                {
+                    "HOME": target_pw_record.pw_dir,
+                    "LOGNAME": target_pw_record.pw_name,
+                    "USER": target_pw_record.pw_name,
+                },
+            )
+            managed_env_keys.update({"HOME", "LOGNAME", "USER"})
         for provider in resolved_runtime_providers:
             managed_env_keys.update(provider.ENV)
         env = {
@@ -1523,25 +1536,34 @@ class BinProvider(BaseModel):
             for key, value in final_env.items()
             if key in managed_env_keys or resolved_base_env.get(key) != value
         }
-        env_input_keys = set(env)
-        env_input_keys.add(f"{str(bin_name).upper().replace('-', '_')}_BINARY")
-        env_input_keys.update(self.CACHE_ENV_ALIASES.get(str(bin_name), ()))
+        env_input_keys = {*env, "HOME", "USER", "LOGNAME"}
+        for provider in resolved_runtime_providers:
+            installer_name = str(provider.INSTALLER_BIN)
+            env_input_keys.add(f"{installer_name.upper()}_BINARY")
+            env_input_keys.update(provider.CACHE_ENV_ALIASES.get(installer_name, ()))
+        if bin_name is not None:
+            env_input_keys.add(f"{str(bin_name).upper().replace('-', '_')}_BINARY")
+            env_input_keys.update(self.CACHE_ENV_ALIASES.get(str(bin_name), ()))
         env_input_keys.update(managed_env_keys)
         env_base = {key: resolved_base_env.get(key) for key in sorted(env_input_keys)}
         cache_context_env_keys = {
             *self.CACHE_CONTEXT_ENV_KEYS,
-            *exec_provider.CACHE_CONTEXT_ENV_KEYS,
+            *(exec_provider.CACHE_CONTEXT_ENV_KEYS if exec_provider else ()),
         }
         for provider in resolved_runtime_providers:
             cache_context_env_keys.update(provider.CACHE_CONTEXT_ENV_KEYS)
-        exec_abspath = exec_provider._exec_bin_abspath(Path(abspath))
+        exec_abspath = (
+            exec_provider._exec_bin_abspath(Path(abspath))
+            if exec_provider is not None and abspath is not None
+            else None
+        )
 
-        resolved_binaries = list(resolution_binaries) or [
-            (str(bin_name), abspath, exec_provider),
-        ]
+        resolved_binaries = list(resolution_binaries)
+        if not resolved_binaries and abspath is not None and exec_provider is not None:
+            resolved_binaries = [(str(bin_name), abspath, exec_provider)]
         fingerprint_paths = [
-            Path(abspath),
-            exec_abspath,
+            *([Path(abspath)] if abspath is not None else []),
+            *([exec_abspath] if exec_abspath is not None else []),
             *extra_fingerprint_paths,
         ]
         for _resolved_name, resolved_abspath, resolved_provider in resolved_binaries:
@@ -1563,6 +1585,9 @@ class BinProvider(BaseModel):
                 f"{resolved_name.upper()}_BINARY",
                 *resolved_provider.CACHE_ENV_ALIASES.get(resolved_name, ()),
             }
+            env_base.update(
+                {key: resolved_base_env.get(key) for key in manual_binary_keys},
+            )
             env_resolution_is_explicit = resolved_name in {
                 "python",
                 "python3",
@@ -1585,18 +1610,20 @@ class BinProvider(BaseModel):
                 resolved_name,
                 path=resolved_base_env.get("PATH", ""),
             )
-            resolutions.append(
-                {
-                    "name": resolved_name,
-                    "abspath": str(selected_abspath or resolved_exec_abspath),
-                    "selected_path": selected_path,
-                    "ambient_abspath": (
-                        str(Path(ambient_abspath).resolve(strict=False))
-                        if ambient_abspath is not None
-                        else None
-                    ),
-                },
-            )
+            resolution = {
+                "name": resolved_name,
+                "abspath": str(selected_abspath or resolved_exec_abspath),
+                "selected_path": selected_path,
+                "ambient_abspath": (
+                    str(Path(ambient_abspath).resolve(strict=False))
+                    if ambient_abspath is not None
+                    else None
+                ),
+            }
+            # Installers and installed binaries can name the same runtime.
+            # Validate each distinct resolution once, for every kind of plan.
+            if resolution not in resolutions:
+                resolutions.append(resolution)
 
         unique_paths = list(
             dict.fromkeys(
@@ -1608,16 +1635,17 @@ class BinProvider(BaseModel):
             return None
         # Plans carry validation only, so rebuilding one after OCI export must
         # not rewrite its cache solely because subsecond precision disappeared.
-        for fingerprint in fingerprints:
-            fingerprint["mtime_ns"] = (
-                fingerprint["mtime_ns"] // 1_000_000_000 * 1_000_000_000
-            )
+        if exec_abspath is not None:
+            for fingerprint in fingerprints:
+                fingerprint["mtime_ns"] = (
+                    fingerprint["mtime_ns"] // 1_000_000_000 * 1_000_000_000
+                )
         return {
             "version": 7,
             "script": plan_key is not None,
             "run_context": run_context,
-            "abspath": str(exec_abspath),
-            "euid": exec_provider.EUID,
+            "abspath": str(exec_abspath) if exec_abspath is not None else None,
+            "euid": exec_provider.EUID if exec_provider is not None else os.geteuid(),
             "env": env,
             "env_base": env_base,
             "cache_context_env": {
@@ -1630,10 +1658,10 @@ class BinProvider(BaseModel):
     @mutation_locked
     def write_cached_exec_plan(
         self,
-        bin_name: BinName,
-        abspath: HostBinPath,
+        bin_name: BinName | None,
+        abspath: HostBinPath | None,
         *,
-        exec_provider: "BinProvider",
+        exec_provider: "BinProvider | None",
         run_context: str,
         loaded_version: SemVer | None = None,
         plan_key: str | None = None,
@@ -1649,62 +1677,77 @@ class BinProvider(BaseModel):
         if (
             derived_env_path is None
             or install_root is None
-            or not derived_env_path.is_file()
-            or not exec_provider.supports_cached_exec()
+            or (
+                exec_provider is not None
+                and (
+                    not derived_env_path.is_file()
+                    or not exec_provider.supports_cached_exec()
+                )
+            )
         ):
             return
 
         cache = load_derived_cache(derived_env_path)
-        resolved_abspath = Path(abspath).expanduser().resolve(strict=False)
-
-        def record_matches(record: object) -> bool:
+        if exec_provider is None:
+            if bin_name is not None or abspath is not None or plan_key is not None:
+                return
+            cache_key = "env"
+            record = cache.get(cache_key, {})
             if not isinstance(record, dict):
-                return False
-            typed_record = cast(dict[str, object], record)
-            cached_abspath = typed_record.get("abspath")
-            raw_fingerprints = typed_record.get("fingerprint")
-            if not isinstance(cached_abspath, str) or not isinstance(
-                raw_fingerprints,
-                list,
-            ):
-                return False
-            fingerprint_paths: list[Path] = []
-            for raw_fingerprint in raw_fingerprints:
-                if not isinstance(raw_fingerprint, dict):
-                    return False
-                fingerprint = cast(dict[str, object], raw_fingerprint)
-                fingerprint_path = fingerprint.get("path")
-                if not isinstance(fingerprint_path, str):
-                    return False
-                fingerprint_paths.append(Path(fingerprint_path))
-            return (
-                typed_record.get("provider_name") == self.name
-                and typed_record.get("bin_name") == str(bin_name)
-                and Path(cached_abspath).expanduser().resolve(strict=False)
-                == resolved_abspath
-                and (
-                    loaded_version is None
-                    or typed_record.get("loaded_version") == str(loaded_version)
-                )
-                and typed_record.get("resolved_provider_name") == exec_provider.name
-                and len(fingerprint_paths) == len(raw_fingerprints)
-                and _fingerprints_match(
-                    raw_fingerprints,
-                    self._fingerprint_paths(fingerprint_paths),
-                )
-            )
+                record = {}
+        else:
+            if abspath is None:
+                return
+            resolved_abspath = Path(abspath).expanduser().resolve(strict=False)
 
-        cache_entry = next(
-            (
-                (cache_key, record)
-                for cache_key, record in cache.items()
-                if record_matches(record)
-            ),
-            None,
-        )
-        if cache_entry is None:
-            return
-        cache_key, record = cache_entry
+            def record_matches(record: object) -> bool:
+                if not isinstance(record, dict):
+                    return False
+                typed_record = cast(dict[str, object], record)
+                cached_abspath = typed_record.get("abspath")
+                raw_fingerprints = typed_record.get("fingerprint")
+                if not isinstance(cached_abspath, str) or not isinstance(
+                    raw_fingerprints,
+                    list,
+                ):
+                    return False
+                fingerprint_paths: list[Path] = []
+                for raw_fingerprint in raw_fingerprints:
+                    if not isinstance(raw_fingerprint, dict):
+                        return False
+                    fingerprint = cast(dict[str, object], raw_fingerprint)
+                    fingerprint_path = fingerprint.get("path")
+                    if not isinstance(fingerprint_path, str):
+                        return False
+                    fingerprint_paths.append(Path(fingerprint_path))
+                return (
+                    typed_record.get("provider_name") == self.name
+                    and typed_record.get("bin_name") == str(bin_name)
+                    and Path(cached_abspath).expanduser().resolve(strict=False)
+                    == resolved_abspath
+                    and (
+                        loaded_version is None
+                        or typed_record.get("loaded_version") == str(loaded_version)
+                    )
+                    and typed_record.get("resolved_provider_name") == exec_provider.name
+                    and len(fingerprint_paths) == len(raw_fingerprints)
+                    and _fingerprints_match(
+                        raw_fingerprints,
+                        self._fingerprint_paths(fingerprint_paths),
+                    )
+                )
+
+            cache_entry = next(
+                (
+                    (cache_key, record)
+                    for cache_key, record in cache.items()
+                    if record_matches(record)
+                ),
+                None,
+            )
+            if cache_entry is None:
+                return
+            cache_key, record = cache_entry
 
         exec_plan = self._build_cached_exec_plan(
             bin_name,
