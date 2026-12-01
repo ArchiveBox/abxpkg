@@ -11,7 +11,7 @@ import subprocess
 from pathlib import Path
 from typing import ClassVar, Self
 from collections.abc import Iterable
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 
 from pydantic import Field, computed_field, model_validator
 
@@ -733,6 +733,44 @@ class PuppeteerProvider(BinProvider):
             timeout=timeout,
         )
 
+    @contextmanager
+    def _cleanup_interrupted_browser_install(self, browser_name: str):
+        if self.install_root is None:
+            yield
+            return
+        browser_cache = self.install_root / "cache" / browser_name
+        # Keep the existing installation lock until cleanup ends: another
+        # provider instance must not start using this attempt's partial files.
+        with self.mutation_lock(installation=True):
+            previous = set(browser_cache.glob("*"))
+            try:
+                yield
+            except BaseException:
+                # exec has stopped its process group before propagating an
+                # interruption. Never delete preexisting builds or a completed
+                # browser when a later dependency-install step fails.
+                try:
+                    created = set(browser_cache.glob("*")) - previous
+                    incomplete = set()
+                    for name, _version, executable in self._list_installed_browsers():
+                        if name == browser_name and not os.access(executable, os.X_OK):
+                            for entry in created:
+                                if entry in executable.parents:
+                                    incomplete.add(entry)
+                    for entry in created:
+                        if entry.is_file() and entry.suffix == ".zip":
+                            entry.unlink()
+                        elif entry in incomplete and entry.is_dir():
+                            shutil.rmtree(entry)
+                except Exception as error:
+                    # A cleanup error must not replace the original timeout or
+                    # interruption; the next install still diagnoses leftovers.
+                    logger.warning(
+                        "Could not clean interrupted browser install: %s",
+                        error,
+                    )
+                raise
+
     def _cleanup_partial_browser_cache(
         self,
         install_output: str,
@@ -984,7 +1022,10 @@ class PuppeteerProvider(BinProvider):
             apt_binary = EnvProvider().load("apt-get")
             if apt_binary and apt_binary.loaded_abspath:
                 apt = AptProvider()
-        with apt.apt_lock() if apt is not None else nullcontext():
+        with (
+            self._cleanup_interrupted_browser_install(browser_name),
+            apt.apt_lock() if apt is not None else nullcontext(),
+        ):
             if apt is not None and not apt.apt_lists_recent():
                 assert apt_binary and apt_binary.loaded_abspath
                 update = apt.exec(
