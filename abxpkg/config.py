@@ -12,7 +12,7 @@ from functools import lru_cache
 TYPE_CHECKING = False
 if TYPE_CHECKING:
     from pathlib import Path
-    from typing import ClassVar, Protocol, cast
+    from typing import ClassVar, Literal, Protocol, cast, overload
 
     class SupportsExecEnv(Protocol):
         name: str
@@ -189,10 +189,74 @@ def binary_request_cache_key(
     return hashlib.sha256(canonical.encode()).hexdigest()
 
 
-def default_abxpkg_lib_dir() -> Path:
-    from platformdirs import user_config_path
+def _user_dir(
+    appname: str,
+    appauthor: str | None = None,
+    *,
+    cache: bool = False,
+) -> str:
+    # macOS and Linux only need HOME/XDG paths. Loading platformdirs here also
+    # imports pathlib, typing and platform-specific classes on every warm CLI.
+    # Keep native folder discovery for Windows/mobile and other platforms in
+    # platformdirs, including Android runtimes that identify themselves as Linux.
+    if (
+        sys.platform not in {"linux", "darwin"}
+        or hasattr(sys, "getandroidapilevel")
+        or (
+            os.environ.get("ANDROID_DATA") == "/data"
+            and os.environ.get("ANDROID_ROOT") == "/system"
+        )
+    ):
+        from platformdirs import user_cache_dir, user_config_dir
 
-    return user_config_path("abx") / "lib"
+        return (user_cache_dir if cache else user_config_dir)(appname, appauthor)
+    xdg = os.environ.get("XDG_CACHE_HOME" if cache else "XDG_CONFIG_HOME", "").strip()
+    if os.path.isabs(xdg):
+        root = xdg
+    else:
+        home = os.environ.get("HOME")
+        if not home:
+            import pwd
+
+            try:
+                home = pwd.getpwuid(os.getuid()).pw_dir
+            except KeyError as err:
+                raise RuntimeError(
+                    "could not determine the home directory; set HOME or an absolute XDG variable",
+                ) from err
+        if not home:
+            raise RuntimeError(
+                "could not determine the home directory; set HOME or an absolute XDG variable",
+            )
+        root = (
+            os.path.join(home, "Library", "Caches" if cache else "Application Support")
+            if sys.platform == "darwin"
+            else os.path.join(home, ".cache" if cache else ".config")
+        )
+    return os.path.join(root, appname)
+
+
+def user_cache_path(appname: str, appauthor: str | None = None) -> Path:
+    from pathlib import Path
+
+    return Path(_user_dir(appname, appauthor, cache=True))
+
+
+if TYPE_CHECKING:
+
+    @overload
+    def default_abxpkg_lib_dir(*, as_path: Literal[True] = True) -> Path: ...
+    @overload
+    def default_abxpkg_lib_dir(*, as_path: Literal[False]) -> str: ...
+
+
+def default_abxpkg_lib_dir(*, as_path: bool = True) -> Path | str:
+    directory = os.path.join(_user_dir("abx"), "lib")
+    if not as_path:
+        return directory
+    from pathlib import Path
+
+    return Path(directory)
 
 
 @lru_cache(maxsize=32)

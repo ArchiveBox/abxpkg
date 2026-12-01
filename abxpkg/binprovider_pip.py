@@ -6,7 +6,7 @@ import os
 import sys
 import site
 import sysconfig
-from platformdirs import user_cache_path
+from .config import user_cache_path
 
 from pathlib import Path
 from typing import ClassVar, Self

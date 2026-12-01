@@ -47,32 +47,63 @@ class TestAbxPkgLibDir:
         assert proc.returncode == 0, proc.stderr
         assert proc.stdout.strip() == "None"
 
-    def test_default_lib_dir_matches_platformdirs_in_cli(self):
+    @pytest.mark.parametrize(
+        "xdg_config_home",
+        [None, "", "relative", "/tmp/abxpkg config"],
+    )
+    @pytest.mark.parametrize("home", [None, "", "/tmp/abxpkg home"])
+    def test_default_lib_dir_matches_platformdirs_in_cli(self, xdg_config_home, home):
+        env = dict(os.environ)
+        if home is None:
+            env.pop("HOME", None)
+        else:
+            env["HOME"] = home
+        env["XDG_DATA_HOME"] = "/tmp/abxpkg-data"
+        env["XDG_CACHE_HOME"] = xdg_config_home or ""
+        if xdg_config_home is None:
+            env.pop("XDG_CONFIG_HOME", None)
+        else:
+            env["XDG_CONFIG_HOME"] = xdg_config_home
         proc = subprocess.run(
             [
                 sys.executable,
                 "-c",
                 textwrap.dedent(
                     """
-                    import json, os
-                    from abxpkg.cli import resolve_lib_dir
-                    from platformdirs import user_config_path
+                    import json, os, sys
+                    from abxpkg.cli import _resolve_lib_dir
 
                     os.environ.pop("ABXPKG_LIB_DIR", None)
+                    resolved = _resolve_lib_dir(None)
+                    imported = sorted(sys.modules)
+                    from abxpkg.config import default_abxpkg_lib_dir, user_cache_path
+                    library = default_abxpkg_lib_dir()
+                    cache = user_cache_path("pip", "abxpkg")
+                    from platformdirs import user_config_path, user_cache_path as reference_cache_path
                     payload = {
+                        "library": str(library),
+                        "library_expected": str(user_config_path("abx") / "lib"),
+                        "cache": str(cache),
+                        "cache_expected": str(reference_cache_path("pip", "abxpkg")),
+                        "imported": imported,
                         "expected": str((user_config_path("abx") / "lib").expanduser().resolve()),
-                        "cli": str(resolve_lib_dir(None)),
+                        "cli": str(resolved),
                     }
                     print(json.dumps(payload))
                     """,
                 ),
             ],
+            env=env,
             capture_output=True,
             text=True,
         )
         assert proc.returncode == 0, proc.stderr
         payload = json.loads(proc.stdout.strip().splitlines()[-1])
         assert payload["cli"] == payload["expected"]
+        assert payload["library"] == payload["library_expected"]
+        assert payload["cache"] == payload["cache_expected"]
+        assert "platformdirs" not in payload["imported"]
+        assert "pathlib" not in payload["imported"]
 
     @pytest.mark.parametrize(
         "lib_dir_value",

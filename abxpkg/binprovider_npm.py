@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import ClassVar, Self
 
 from pydantic import Field, model_validator, TypeAdapter, computed_field
-from platformdirs import user_cache_path
+from .config import user_cache_path
 
 from .binary import Binary
 from .base_types import (

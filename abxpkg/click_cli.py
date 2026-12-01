@@ -1111,7 +1111,7 @@ def shared_options(command):
             "lib_dir",
             metavar="PATH",
             default=None,
-            help="Base library directory. Defaults to ABXPKG_LIB_DIR or the platformdirs user config abx/lib path.",
+            help="Base library directory. Defaults to ABXPKG_LIB_DIR or the platform user config abx/lib path.",
         ),
     ):
         command = decorator(command)

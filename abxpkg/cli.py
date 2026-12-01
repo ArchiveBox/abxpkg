@@ -83,19 +83,23 @@ def _resolve_lib_dir(
         env.pop("ABXPKG_LIB_DIR", None)
         from .config import default_abxpkg_lib_dir
 
-        return os.path.realpath(os.path.expanduser(default_abxpkg_lib_dir()))
+        return os.path.realpath(
+            os.path.expanduser(default_abxpkg_lib_dir(as_path=False)),
+        )
     if _none_or_stripped(env_value) is None and env_value is not None:
         env.pop("ABXPKG_LIB_DIR", None)
         from .config import default_abxpkg_lib_dir
 
-        return os.path.realpath(os.path.expanduser(default_abxpkg_lib_dir()))
+        return os.path.realpath(
+            os.path.expanduser(default_abxpkg_lib_dir(as_path=False)),
+        )
 
     if raw_value or _none_or_stripped(env_value):
         lib_dir = raw_value or str(env_value)
     else:
         from .config import default_abxpkg_lib_dir
 
-        lib_dir = os.fspath(default_abxpkg_lib_dir())
+        lib_dir = os.fspath(default_abxpkg_lib_dir(as_path=False))
     resolved = os.path.realpath(os.path.expanduser(lib_dir))
     env["ABXPKG_LIB_DIR"] = resolved
     return resolved
@@ -1158,7 +1162,7 @@ def resolve_script_exec(
         return None
 
     # Values the wrapper derives from its own process state rather than `env`:
-    # the default lib dir and `~` expansion (platformdirs reads HOME/XDG), and
+    # the default lib dir and `~` expansion (which read HOME/XDG), and
     # PEP 538 locale coercion, which exports LC_CTYPE into the wrapper's env.
     if any(env.get(key) != os.environ.get(key) for key in ("HOME", "XDG_CONFIG_HOME")):
         return None

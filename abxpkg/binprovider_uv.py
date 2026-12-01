@@ -15,7 +15,7 @@ from importlib.metadata import distributions
 from pathlib import Path
 from typing import ClassVar, Self
 
-from platformdirs import user_cache_path
+from .config import user_cache_path
 from packaging.requirements import InvalidRequirement, Requirement
 from packaging.utils import canonicalize_name
 from pydantic import Field, TypeAdapter, computed_field, model_validator
