@@ -42,10 +42,12 @@ _PROVIDER_NAME_PRIORITY = (
     "env",
     "node",
     "bash",
+    # UV reuses the existing Python runtime and installs wheels directly.
+    # Prefer it before managers that may provision an entire toolchain first.
+    "uv",
     "brew",
     "nix",
     "docker",
-    "uv",
     "pip",
     "npm",
     "pnpm",

@@ -9,7 +9,13 @@ from pathlib import Path
 from typing import Any, Annotated
 from collections.abc import Callable
 
-from pydantic import TypeAdapter, AfterValidator, BeforeValidator, ValidationError
+from pydantic import (
+    TypeAdapter,
+    ConfigDict,
+    AfterValidator,
+    BeforeValidator,
+    ValidationError,
+)
 
 from .config import default_abxpkg_lib_dir, is_forbidden_convenience_lib_bin
 
@@ -277,7 +283,7 @@ def bin_abspath(
         abspath = Path(binpath).expanduser().absolute()
 
     try:
-        return TypeAdapter(HostBinPath).validate_python(abspath)
+        return _HOST_BIN_PATH_ADAPTER.validate_python(abspath)
     except ValidationError:
         return None
 
@@ -308,7 +314,7 @@ def bin_abspaths(
                 abspaths.append(Path(binpath))
 
     try:
-        return TypeAdapter(list[HostBinPath]).validate_python(abspaths)
+        return _HOST_BIN_PATHS_ADAPTER.validate_python(abspaths)
     except ValidationError:
         return []
 
@@ -372,3 +378,19 @@ InstallArgs = Annotated[
 ]
 
 SelfMethodName = Annotated[str, AfterValidator(is_name_of_method_on_self)]
+
+
+# Reuse compiled schemas, not validation results: filesystem validators must run
+# on every lookup, including after a previously valid file has changed. Defer
+# compilation until first use so importing a type does not build unused schemas.
+_HOST_BIN_PATH_ADAPTER = TypeAdapter(HostBinPath, config=ConfigDict(defer_build=True))
+_HOST_BIN_PATHS_ADAPTER = TypeAdapter(
+    list[HostBinPath],
+    config=ConfigDict(defer_build=True),
+)
+_BIN_DIR_PATH_ADAPTER = TypeAdapter(BinDirPath, config=ConfigDict(defer_build=True))
+_PATH_STR_ADAPTER = TypeAdapter(PATHStr, config=ConfigDict(defer_build=True))
+_SHA256_ADAPTER = TypeAdapter(Sha256, config=ConfigDict(defer_build=True))
+_MTIME_NS_ADAPTER = TypeAdapter(MTimeNs, config=ConfigDict(defer_build=True))
+_EUID_ADAPTER = TypeAdapter(EUID, config=ConfigDict(defer_build=True))
+_INSTALL_ARGS_ADAPTER = TypeAdapter(InstallArgs, config=ConfigDict(defer_build=True))

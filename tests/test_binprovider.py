@@ -36,6 +36,32 @@ from abxpkg.logging import format_subprocess_output
 
 
 class TestBinProvider:
+    def test_path_validation_reuses_schema_but_rechecks_files(self, tmp_path):
+        from abxpkg.base_types import bin_abspath, bin_abspaths
+
+        executable = tmp_path / "true"
+        source = shutil.which("true")
+        assert source is not None
+        shutil.copy(source, executable)
+
+        def resolve():
+            assert bin_abspath(executable) == executable
+            assert bin_abspaths(executable) == [executable]
+
+        resolve()
+        profiler = cProfile.Profile()
+        profiler.runcall(resolve)
+        assert not any(
+            getattr(entry.code, "co_name", None) == "__init__"
+            and getattr(entry.code, "co_filename", "").endswith(
+                "/pydantic/type_adapter.py",
+            )
+            for entry in profiler.getstats()
+        )
+        executable.unlink()
+        assert bin_abspath(executable) is None
+        assert bin_abspaths(executable) == []
+
     @pytest.mark.parametrize("provider_class", [PlaywrightProvider, PuppeteerProvider])
     def test_browser_provider_rejects_unrelated_package_before_setup(
         self,

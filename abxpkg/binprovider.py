@@ -55,6 +55,13 @@ from pydantic import (
 
 from .semver import SemVer
 from .base_types import (
+    _HOST_BIN_PATH_ADAPTER,
+    _BIN_DIR_PATH_ADAPTER,
+    _PATH_STR_ADAPTER,
+    _SHA256_ADAPTER,
+    _MTIME_NS_ADAPTER,
+    _EUID_ADAPTER,
+    _INSTALL_ARGS_ADAPTER,
     DEFAULT_ABXPKG_LIB_DIR,
     BinName,
     BinDirPath,
@@ -112,7 +119,7 @@ logger = get_logger(__name__)
 OPERATING_SYSTEM = platform.system().lower()
 PYTHON_BIN_DIR = str(Path(sys.executable).parent)
 DEFAULT_PATH = "/home/linuxbrew/.linuxbrew/bin:/opt/homebrew/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/games:/usr/games"
-DEFAULT_ENV_PATH = TypeAdapter(PATHStr).validate_python(
+DEFAULT_ENV_PATH = _PATH_STR_ADAPTER.validate_python(
     ":".join(
         dict.fromkeys(
             [
@@ -370,7 +377,7 @@ class ShallowBinary(BaseModel):
         if not self.loaded_abspath:
             return None
         try:
-            return TypeAdapter(BinDirPath).validate_python(self.loaded_abspath.parent)
+            return _BIN_DIR_PATH_ADAPTER.validate_python(self.loaded_abspath.parent)
         except (ValidationError, AssertionError):
             return None
 
@@ -1048,9 +1055,9 @@ class BinProvider(BaseModel):
         try:
             version = SemVer.parse(loaded_version)
             assert version is not None
-            sha256 = TypeAdapter(Sha256).validate_python(loaded_sha256)
-            mtime = TypeAdapter(MTimeNs).validate_python(fingerprints[0]["mtime_ns"])
-            euid = TypeAdapter(EUID).validate_python(loaded_euid)
+            sha256 = _SHA256_ADAPTER.validate_python(loaded_sha256)
+            mtime = _MTIME_NS_ADAPTER.validate_python(fingerprints[0]["mtime_ns"])
+            euid = _EUID_ADAPTER.validate_python(loaded_euid)
         except Exception:
             cache.pop(cached_record_key or cache_key, None)
             save_derived_cache(derived_env_path, cache)
@@ -1316,8 +1323,8 @@ class BinProvider(BaseModel):
                 except (PermissionError, OSError, KeyError):
                     pass
             return (
-                TypeAdapter(MTimeNs).validate_python(fingerprints[0]["mtime_ns"]),
-                TypeAdapter(EUID).validate_python(fingerprints[0]["euid"]),
+                _MTIME_NS_ADAPTER.validate_python(fingerprints[0]["mtime_ns"]),
+                _EUID_ADAPTER.validate_python(fingerprints[0]["euid"]),
             )
         cache[cache_key] = record
         try:
@@ -1337,8 +1344,8 @@ class BinProvider(BaseModel):
             )
             return None
         return (
-            TypeAdapter(MTimeNs).validate_python(fingerprints[0]["mtime_ns"]),
-            TypeAdapter(EUID).validate_python(fingerprints[0]["euid"]),
+            _MTIME_NS_ADAPTER.validate_python(fingerprints[0]["mtime_ns"]),
+            _EUID_ADAPTER.validate_python(fingerprints[0]["euid"]),
         )
 
     @mutation_locked
@@ -2241,7 +2248,7 @@ class BinProvider(BaseModel):
             return handler_method
 
         # if handler_func is any other value, treat is as a literal and return a func that provides the literal
-        literal_value = TypeAdapter(HandlerReturnValue).validate_python(handler)
+        literal_value = _HANDLER_RETURN_VALUE_ADAPTER.validate_python(handler)
 
         def literal_handler() -> HandlerReturnValue:
             return literal_value
@@ -2747,7 +2754,7 @@ class BinProvider(BaseModel):
             if prepend
             else [*existing_entries, *new_entries]
         )
-        return TypeAdapter(PATHStr).validate_python(
+        return _PATH_STR_ADAPTER.validate_python(
             ":".join(dict.fromkeys(merged_entries)),
         )
 
@@ -3310,7 +3317,7 @@ class BinProvider(BaseModel):
 
         with open(abspath, "rb") as f:
             hash_sha256 = hashlib.file_digest(f, "sha256")
-        return TypeAdapter(Sha256).validate_python(hash_sha256.hexdigest())
+        return _SHA256_ADAPTER.validate_python(hash_sha256.hexdigest())
 
     @final
     @binprovider_cache
@@ -3337,7 +3344,7 @@ class BinProvider(BaseModel):
                 raise
         if not abspath:
             return None
-        result = TypeAdapter(HostBinPath).validate_python(abspath)
+        result = _HOST_BIN_PATH_ADAPTER.validate_python(abspath)
         return result
 
     @final
@@ -3444,7 +3451,7 @@ class BinProvider(BaseModel):
 
         if not install_args:
             install_args = [bin_name]
-        result = TypeAdapter(InstallArgs).validate_python(install_args)
+        result = _INSTALL_ARGS_ADAPTER.validate_python(install_args)
         return result
 
     @log_method_call(include_result=True)
@@ -4236,10 +4243,10 @@ class BinProvider(BaseModel):
                     Path(installed_abspath).expanduser().resolve(strict=False)
                 )
                 stat_result = resolved_path.stat()
-                loaded_mtime = TypeAdapter(MTimeNs).validate_python(
+                loaded_mtime = _MTIME_NS_ADAPTER.validate_python(
                     stat_result.st_mtime_ns,
                 )
-                loaded_euid = TypeAdapter(EUID).validate_python(stat_result.st_uid)
+                loaded_euid = _EUID_ADAPTER.validate_python(stat_result.st_uid)
             else:
                 loaded_mtime, loaded_euid = cache_write_result
             result = ShallowBinary.model_validate(
@@ -4300,7 +4307,7 @@ class EnvProvider(BinProvider):
     # Capture the caller's ambient PATH when constructing this provider, not
     # when importing abxpkg: installer bootstrap can follow a runtime switch.
     PATH: PATHStr = Field(
-        default_factory=lambda: TypeAdapter(PATHStr).validate_python(
+        default_factory=lambda: _PATH_STR_ADAPTER.validate_python(
             list(
                 dict.fromkeys(
                     [
@@ -4481,7 +4488,7 @@ class EnvProvider(BinProvider):
     def execution_PATH(self) -> PATHStr:
         """Expose accepted host projections without elevating all discovery paths."""
         return (
-            TypeAdapter(PATHStr).validate_python(str(self.bin_dir))
+            _PATH_STR_ADAPTER.validate_python(str(self.bin_dir))
             if self.bin_dir is not None
             else self.PATH
         )
@@ -4600,9 +4607,9 @@ class EnvProvider(BinProvider):
             and source_path.parent == self.bin_dir
             and source_path.is_symlink()
         ):
-            return TypeAdapter(HostBinPath).validate_python(source_path)
+            return _HOST_BIN_PATH_ADAPTER.validate_python(source_path)
         if self.bin_dir is None:
-            return TypeAdapter(HostBinPath).validate_python(source_path)
+            return _HOST_BIN_PATH_ADAPTER.validate_python(source_path)
         self.bin_dir.mkdir(parents=True, exist_ok=True)
         # A caller may create a fresh lib root while an earlier abxpkg
         # ``env/bin`` projection is first on PATH (notably the isolated CLI
@@ -4620,7 +4627,7 @@ class EnvProvider(BinProvider):
 
         link_name = Path(str(bin_name)).name
         if not link_name or link_name in {".", ".."} or "/" in str(bin_name):
-            return TypeAdapter(HostBinPath).validate_python(target)
+            return _HOST_BIN_PATH_ADAPTER.validate_python(target)
 
         link_path = self.bin_dir / link_name
         if target.is_symlink():
@@ -4628,10 +4635,10 @@ class EnvProvider(BinProvider):
             if not target_dest.is_absolute():
                 target_dest = target.parent / target_dest
             if target_dest == link_path:
-                return TypeAdapter(HostBinPath).validate_python(target)
+                return _HOST_BIN_PATH_ADAPTER.validate_python(target)
         if link_path.exists() or link_path.is_symlink():
             if link_path.is_symlink() and link_path.readlink() == target:
-                return TypeAdapter(HostBinPath).validate_python(link_path)
+                return _HOST_BIN_PATH_ADAPTER.validate_python(link_path)
         # Hooks commonly launch in parallel and project the same host binary
         # into env/bin at the same time. Let one creator win, then reuse its
         # link. Unlinking the shared destination first lets another process
@@ -4639,10 +4646,10 @@ class EnvProvider(BinProvider):
         # through to a managed provider.
         try:
             link_path.symlink_to(target)
-            return TypeAdapter(HostBinPath).validate_python(link_path)
+            return _HOST_BIN_PATH_ADAPTER.validate_python(link_path)
         except FileExistsError:
             if link_path.is_symlink() and link_path.readlink() == target:
-                return TypeAdapter(HostBinPath).validate_python(link_path)
+                return _HOST_BIN_PATH_ADAPTER.validate_python(link_path)
 
         # An existing link or file points somewhere else. Replace it atomically
         # so readers never observe a missing env/bin entry.
@@ -4660,7 +4667,7 @@ class EnvProvider(BinProvider):
         finally:
             if temp_link.exists() or temp_link.is_symlink():
                 temp_link.unlink()
-        return TypeAdapter(HostBinPath).validate_python(link_path)
+        return _HOST_BIN_PATH_ADAPTER.validate_python(link_path)
 
     def _host_candidate_names(self, bin_name: BinName | str) -> tuple[str, ...]:
         bin_name_str = str(bin_name)
@@ -4979,8 +4986,8 @@ class EnvProvider(BinProvider):
                 # installed package deps. Respecting the normal *_BINARY
                 # override keeps ``abxpkg run --script ... python3`` from
                 # drifting to the interpreter that happens to run abxpkg.
-                return TypeAdapter(HostBinPath).validate_python(manual_path)
-        return TypeAdapter(HostBinPath).validate_python(Path(sys.executable).absolute())
+                return _HOST_BIN_PATH_ADAPTER.validate_python(manual_path)
+        return _HOST_BIN_PATH_ADAPTER.validate_python(Path(sys.executable).absolute())
 
     def default_abspath_handler(
         self,
@@ -5000,7 +5007,7 @@ class EnvProvider(BinProvider):
             # managed binary, not a host candidate. Preserve its original
             # location so package-manager launchers that resolve files relative
             # to argv[0] keep working.
-            return TypeAdapter(HostBinPath).validate_python(explicit_path)
+            return _HOST_BIN_PATH_ADAPTER.validate_python(explicit_path)
 
         if self.bin_dir is not None:
             projected_abspath = bin_abspath(bin_name_str, PATH=str(self.bin_dir))
@@ -5478,6 +5485,13 @@ HandlerReturnValue = (
     | ActionFuncReturnValue
     | DocsUrlFuncReturnValue
     | SearchFuncReturnValue
+)
+
+
+# Literal overrides share a schema; each supplied value is still validated.
+_HANDLER_RETURN_VALUE_ADAPTER = TypeAdapter(
+    HandlerReturnValue,
+    config=ConfigDict(defer_build=True),
 )
 
 

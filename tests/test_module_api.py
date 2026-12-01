@@ -50,6 +50,10 @@ class TestModuleApi:
 
     def test_default_provider_priority_prefers_nonroot_before_root_and_source(self):
         assert _PROVIDER_NAME_PRIORITY.index("env") == 0
+        for provider_name in ("brew", "nix", "docker"):
+            assert _PROVIDER_NAME_PRIORITY.index("uv") < _PROVIDER_NAME_PRIORITY.index(
+                provider_name,
+            )
         apt_index = _PROVIDER_NAME_PRIORITY.index("apt")
 
         for provider_name in ("brew", "uv", "pip", "node", "npm", "bash", "nix"):
