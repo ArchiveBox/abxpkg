@@ -18,8 +18,9 @@ from typing import ClassVar, Self
 from .config import user_cache_path
 from packaging.requirements import InvalidRequirement, Requirement
 from packaging.utils import canonicalize_name
-from pydantic import Field, TypeAdapter, computed_field, model_validator
+from pydantic import Field, computed_field, model_validator
 
+from .base_types import _HOST_BIN_PATH_ADAPTER
 from .base_types import (
     BinName,
     BinProviderName,
@@ -1238,7 +1239,7 @@ class UvProvider(BinProvider):
                 str(bin_name),
                 Path(abspath),
             ):
-                return TypeAdapter(HostBinPath).validate_python(abspath)
+                return _HOST_BIN_PATH_ADAPTER.validate_python(abspath)
         except (OSError, RuntimeError, ValueError) as err:
             logger.debug("uv provider host-path probe failed for %s: %s", bin_name, err)
         # Managed libraries may have no console entrypoint.
@@ -1257,7 +1258,7 @@ class UvProvider(BinProvider):
                     continue
                 candidate = venv_root / "bin" / str(bin_name)
                 if candidate.exists():
-                    return TypeAdapter(HostBinPath).validate_python(candidate)
+                    return _HOST_BIN_PATH_ADAPTER.validate_python(candidate)
                 module_names = [
                     name.replace("-", "_").replace(".", "_")
                     for name in self.get_library_names(str(bin_name))
@@ -1268,14 +1269,14 @@ class UvProvider(BinProvider):
                         location / f"{module_name}.py",
                     ):
                         if module_candidate.exists():
-                            return TypeAdapter(HostBinPath).validate_python(
+                            return _HOST_BIN_PATH_ADAPTER.validate_python(
                                 module_candidate,
                             )
         else:
             tool_name = self.get_package_names(str(bin_name))[0]
             candidate = self.tool_dir / tool_name / "bin" / str(bin_name)
             if candidate.exists():
-                return TypeAdapter(HostBinPath).validate_python(candidate)
+                return _HOST_BIN_PATH_ADAPTER.validate_python(candidate)
         return None
 
     def default_docs_url_handler(

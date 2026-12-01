@@ -8,9 +8,10 @@ import platform
 import shlex
 from pathlib import Path
 
-from pydantic import Field, TypeAdapter, computed_field, model_validator
+from pydantic import Field, computed_field, model_validator
 from typing import ClassVar, Self
 
+from .base_types import _HOST_BIN_PATH_ADAPTER, _PATH_STR_ADAPTER
 from .base_types import (
     BinProviderName,
     PATHStr,
@@ -284,7 +285,7 @@ class BrewProvider(BinProvider):
             if bin_dir:
                 add_path(Path(bin_dir))
 
-        return TypeAdapter(PATHStr).validate_python(search_paths)
+        return _PATH_STR_ADAPTER.validate_python(search_paths)
 
     def _linked_bin_path(self, bin_name: BinName | HostBinPath) -> Path | None:
         """Return the managed shim path for a loaded brew binary, if shimming is enabled."""
@@ -327,13 +328,13 @@ class BrewProvider(BinProvider):
         if link_path.is_symlink():
             try:
                 if link_path.readlink() == Path(target):
-                    return TypeAdapter(HostBinPath).validate_python(link_path)
+                    return _HOST_BIN_PATH_ADAPTER.validate_python(link_path)
             except OSError:
                 pass
         if link_path.exists() or link_path.is_symlink():
             link_path.unlink(missing_ok=True)
         link_path.symlink_to(target)
-        return TypeAdapter(HostBinPath).validate_python(link_path)
+        return _HOST_BIN_PATH_ADAPTER.validate_python(link_path)
 
     def setup_PATH(self, no_cache: bool = False) -> None:
         """Populate PATH on first use from the resolved brew prefix and known runtime brew bin dirs."""
@@ -392,7 +393,7 @@ class BrewProvider(BinProvider):
                 if self.install_root == GUESSED_BREW_PREFIX:
                     self.install_root = self._brew_prefixes(no_cache=no_cache)[0]
                     self.bin_dir = self.install_root / "bin"
-                self.PATH = TypeAdapter(PATHStr).validate_python(bin_dirs)
+                self.PATH = _PATH_STR_ADAPTER.validate_python(bin_dirs)
         super().setup_PATH(no_cache=no_cache)
 
     def default_docs_url_handler(
@@ -644,7 +645,7 @@ class BrewProvider(BinProvider):
                     **context,
                 )
                 if abspath:
-                    return TypeAdapter(HostBinPath).validate_python(abspath)
+                    return _HOST_BIN_PATH_ADAPTER.validate_python(abspath)
             except Exception:
                 return None
             return None

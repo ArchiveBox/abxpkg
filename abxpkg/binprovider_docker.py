@@ -7,9 +7,10 @@ import json
 from pathlib import Path
 from typing import Any, ClassVar
 
-from pydantic import Field, model_validator, TypeAdapter
+from pydantic import Field, model_validator
 from typing import Self
 
+from .base_types import _HOST_BIN_PATH_ADAPTER
 from .base_types import (
     DEFAULT_ABXPKG_LIB_DIR,
     BinProviderName,
@@ -390,11 +391,11 @@ class DockerProvider(BinProvider):
         assert bin_dir is not None
         wrapper_path = bin_dir / str(bin_name)
         if wrapper_path.is_file() and os.access(wrapper_path, os.R_OK):
-            return TypeAdapter(HostBinPath).validate_python(wrapper_path)
+            return _HOST_BIN_PATH_ADAPTER.validate_python(wrapper_path)
         abspath = super().default_abspath_handler(bin_name, **context)
         if abspath is None:
             return None
-        return TypeAdapter(HostBinPath).validate_python(abspath)
+        return _HOST_BIN_PATH_ADAPTER.validate_python(abspath)
 
     def default_version_handler(
         self,

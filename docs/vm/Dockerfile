@@ -21,10 +21,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     python3 python3-venv python3-dev cargo rustc golang-go ruby-full nix-bin \
     git curl wget unzip xz-utils build-essential pkg-config docker.io docker-cli crun \
     && apt-get clean && rm -rf /var/lib/apt/lists/*
-COPY pyproject.toml README.md LICENSE /opt/abxpkg/
-COPY abxpkg /opt/abxpkg/abxpkg
-RUN uv venv /opt/venv && uv pip install --python /opt/venv/bin/python '/opt/abxpkg[all]' pip \
-    && rm -rf /root/.cache /opt/abxpkg
 ENV PATH=/opt/venv/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
 ENV COREPACK_HOME=/usr/local/share/corepack
 RUN npm install -g pnpm corepack bun deno @puppeteer/browsers playwright \
@@ -38,6 +34,13 @@ RUN git clone --depth=1 https://github.com/Homebrew/brew /home/linuxbrew/.linuxb
     && chown -R user:user /home/linuxbrew
 ENV HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_ANALYTICS=1
 RUN sudo -u user env HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_ANALYTICS=1 /home/linuxbrew/.linuxbrew/bin/brew config
+
+# Package-manager layers do not depend on abxpkg source. Keep them ahead of
+# COPY so ordinary code changes do not reinstall npm tools or clone Homebrew.
+COPY pyproject.toml README.md LICENSE /opt/abxpkg/
+COPY abxpkg /opt/abxpkg/abxpkg
+RUN uv venv /opt/venv && uv pip install --python /opt/venv/bin/python '/opt/abxpkg[all]' pip \
+    && rm -rf /root/.cache /opt/abxpkg
 # Login shells need the same tools as the build shell. Nix's single-user store
 # avoids depending on a host service manager inside the browser guest.
 RUN printf '%s\n' 'export PATH="/opt/venv/bin:/home/linuxbrew/.linuxbrew/bin:/usr/local/bin:$PATH"' \
@@ -50,6 +53,12 @@ RUN printf '%s\n' 'export PATH="/opt/venv/bin:/home/linuxbrew/.linuxbrew/bin:/us
     && update-rc.d docker disable \
     && abxpkg --help \
     && uv cache clean
+
+# The guest user cannot write bytecode into root-owned site-packages. Import
+# abxpkg's providers at build time so each fresh CLI process can read their
+# bytecode instead of recompiling source under emulation. Limit this to actual
+# imports: compiling every installed package adds substantial image/build cost.
+RUN /opt/venv/bin/python -c 'import abxpkg; assert len(abxpkg.ALL_PROVIDERS) > 0'
 
 # pnpm's launcher fetches its native executable on first use. Do that as the
 # guest user while the image is built, so the browser receives the full tool.

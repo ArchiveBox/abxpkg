@@ -2260,11 +2260,14 @@ class BinProvider(BaseModel):
         self,
         handler_func: Callable[..., "HandlerReturnValue"],
         kwargs: dict[str, Any],
+        *,
+        signature: inspect.Signature | None = None,
     ) -> dict[str, Any]:
         if not kwargs:
             return kwargs
 
-        signature = inspect.signature(handler_func)
+        if signature is None:
+            signature = inspect.signature(handler_func)
         if any(
             param.kind == inspect.Parameter.VAR_KEYWORD
             for param in signature.parameters.values()
@@ -2287,7 +2290,10 @@ class BinProvider(BaseModel):
         )
 
         try:
-            if not func_takes_args_or_kwargs(handler_func):
+            # Argument detection and filtering inspect the same callable. Share
+            # this call's signature without caching mutable user handlers.
+            signature = inspect.signature(handler_func)
+            if not func_takes_args_or_kwargs(handler_func, signature=signature):
                 # if it's a pure argless lambda/func, dont pass bin_path and other **kwargs
                 handler_func_without_args = cast(
                     Callable[[], HandlerReturnValue],
@@ -2295,7 +2301,11 @@ class BinProvider(BaseModel):
                 )
                 return handler_func_without_args()
 
-            compatible_kwargs = self._get_compatible_kwargs(handler_func, kwargs)
+            compatible_kwargs = self._get_compatible_kwargs(
+                handler_func,
+                kwargs,
+                signature=signature,
+            )
             if hasattr(handler_func, "__self__"):
                 # func is already a method bound to self, just call it directly
                 return handler_func(bin_name, **compatible_kwargs)

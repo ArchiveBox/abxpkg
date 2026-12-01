@@ -9,9 +9,10 @@ import urllib.request
 from contextlib import contextmanager
 from pathlib import Path
 
-from pydantic import Field, TypeAdapter, model_validator
+from pydantic import Field, model_validator
 from typing import ClassVar, Self
 
+from .base_types import _HOST_BIN_PATH_ADAPTER, _PATH_STR_ADAPTER
 from .base_types import BinProviderName, PATHStr, BinName, HostBinPath, InstallArgs
 from .semver import SemVer
 from .binprovider import BinProvider, EnvProvider, ShallowBinary, remap_kwargs
@@ -148,7 +149,7 @@ class AptProvider(BinProvider):
                 # loop. The bin_dir is correct as a baseline value —
                 # the dpkg-discovered runtime bin dirs get prepended
                 # onto it just below.
-                self.PATH = TypeAdapter(PATHStr).validate_python(
+                self.PATH = _PATH_STR_ADAPTER.validate_python(
                     str(apt_abspath.parent),
                 )
                 PATH = self.PATH
@@ -176,7 +177,7 @@ class AptProvider(BinProvider):
                 for runtime_dir in dpkg_runtime_dirs:
                     if str(runtime_dir) not in PATH:
                         PATH = ":".join([str(runtime_dir), *PATH.split(":")])
-                self.PATH = TypeAdapter(PATHStr).validate_python(PATH)
+                self.PATH = _PATH_STR_ADAPTER.validate_python(PATH)
         super().setup_PATH(no_cache=no_cache)
 
     @staticmethod
@@ -418,9 +419,7 @@ class AptProvider(BinProvider):
             **context,
         )
         if abspath or sys.platform != "linux" or "/" in str(bin_name):
-            return (
-                TypeAdapter(HostBinPath).validate_python(abspath) if abspath else None
-            )
+            return _HOST_BIN_PATH_ADAPTER.validate_python(abspath) if abspath else None
 
         dpkg_query = EnvProvider().load("dpkg-query", no_cache=no_cache)
         if not dpkg_query or not dpkg_query.loaded_abspath:
@@ -450,7 +449,7 @@ class AptProvider(BinProvider):
                     PATH=self.PATH,
                     prepend=True,
                 )
-                return TypeAdapter(HostBinPath).validate_python(candidate)
+                return _HOST_BIN_PATH_ADAPTER.validate_python(candidate)
         return None
 
     @remap_kwargs({"packages": "install_args"})

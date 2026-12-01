@@ -13,8 +13,9 @@ from typing import ClassVar, Self
 from collections.abc import Iterable
 from contextlib import nullcontext
 
-from pydantic import Field, TypeAdapter, computed_field, model_validator
+from pydantic import Field, computed_field, model_validator
 
+from .base_types import _HOST_BIN_PATH_ADAPTER, _INSTALL_ARGS_ADAPTER
 from .base_types import (
     BinName,
     BinProviderName,
@@ -450,7 +451,7 @@ class PuppeteerProvider(BinProvider):
             ):
                 install_args.append("--install-deps")
             return tuple(install_args)
-        return TypeAdapter(InstallArgs).validate_python(
+        return _INSTALL_ARGS_ADAPTER.validate_python(
             super().default_install_args_handler(bin_name, **context)
             or [str(bin_name)],
         )
@@ -670,7 +671,7 @@ class PuppeteerProvider(BinProvider):
                 installer_binary = self.INSTALLER_BINARY(no_cache=no_cache)
                 abspath = installer_binary.loaded_abspath if installer_binary else None
                 if abspath:
-                    return TypeAdapter(HostBinPath).validate_python(abspath)
+                    return _HOST_BIN_PATH_ADAPTER.validate_python(abspath)
             except Exception:
                 return None
             return None

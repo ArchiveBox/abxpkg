@@ -11,10 +11,11 @@ import urllib.request
 from pathlib import Path
 from typing import ClassVar, Self
 
-from pydantic import Field, model_validator, TypeAdapter, computed_field
+from pydantic import Field, model_validator, computed_field
 from .config import user_cache_path
 
 from .binary import Binary
+from .base_types import _HOST_BIN_PATH_ADAPTER, _INSTALL_ARGS_ADAPTER
 from .base_types import (
     BinProviderName,
     PATHStr,
@@ -215,7 +216,7 @@ class NpmProvider(BinProvider):
             return ("puppeteer", "@puppeteer/browsers")
         if str(bin_name) in {"browsers", "puppeteer-browsers"}:
             return ("@puppeteer/browsers",)
-        return TypeAdapter(InstallArgs).validate_python(
+        return _INSTALL_ARGS_ADAPTER.validate_python(
             super().default_install_args_handler(bin_name, **context)
             or [str(bin_name)],
         )
@@ -434,13 +435,13 @@ class NpmProvider(BinProvider):
         if link_path.is_symlink():
             try:
                 if link_path.readlink() == Path(target):
-                    return TypeAdapter(HostBinPath).validate_python(link_path)
+                    return _HOST_BIN_PATH_ADAPTER.validate_python(link_path)
             except OSError:
                 pass
         if link_path.exists() or link_path.is_symlink():
             link_path.unlink(missing_ok=True)
         link_path.symlink_to(target)
-        return TypeAdapter(HostBinPath).validate_python(link_path)
+        return _HOST_BIN_PATH_ADAPTER.validate_python(link_path)
 
     def default_search_handler(
         self,
@@ -721,7 +722,7 @@ class NpmProvider(BinProvider):
         try:
             abspath = super().default_abspath_handler(bin_name, **context)
             if abspath:
-                return TypeAdapter(HostBinPath).validate_python(abspath)
+                return _HOST_BIN_PATH_ADAPTER.validate_python(abspath)
         except Exception:
             pass
 
@@ -754,12 +755,12 @@ class NpmProvider(BinProvider):
                     PATH=str(self.bin_dir) if self.bin_dir else self.PATH,
                 )
                 if abspath:
-                    direct_abspath = TypeAdapter(HostBinPath).validate_python(abspath)
+                    direct_abspath = _HOST_BIN_PATH_ADAPTER.validate_python(abspath)
                     if str(alt_bin_name) == str(bin_name) or self.bin_dir is None:
                         return direct_abspath
                     return self._refresh_bin_link(bin_name, direct_abspath)
             if package_json and package_json.is_file():
-                return TypeAdapter(HostBinPath).validate_python(package_json)
+                return _HOST_BIN_PATH_ADAPTER.validate_python(package_json)
         except Exception:
             pass
 
@@ -804,7 +805,7 @@ class NpmProvider(BinProvider):
                     PATH=str(self.bin_dir) if self.bin_dir else self.PATH,
                 )
                 if abspath:
-                    direct_abspath = TypeAdapter(HostBinPath).validate_python(abspath)
+                    direct_abspath = _HOST_BIN_PATH_ADAPTER.validate_python(abspath)
                     if str(alt_bin_name) == str(bin_name) or self.bin_dir is None:
                         return direct_abspath
                     return self._refresh_bin_link(bin_name, direct_abspath)

@@ -36,6 +36,43 @@ from abxpkg.logging import format_subprocess_output
 
 
 class TestBinProvider:
+    @pytest.mark.parametrize(
+        "provider_class, package",
+        [
+            (NpmProvider, "typescript"),
+            (PnpmProvider, "typescript"),
+            (YarnProvider, "typescript"),
+            (BunProvider, "typescript"),
+            (DenoProvider, "typescript"),
+            (PlaywrightProvider, "chromium"),
+            (PuppeteerProvider, "chromium"),
+        ],
+    )
+    def test_install_args_reuse_schema_without_caching_values(
+        self,
+        tmp_path,
+        provider_class,
+        package,
+    ):
+        provider = provider_class(install_root=tmp_path / "packages")
+        expected = provider.get_install_args(package, no_cache=True)
+        assert expected
+        profiler = cProfile.Profile()
+        assert (
+            profiler.runcall(provider.get_install_args, package, no_cache=True)
+            == expected
+        )
+        assert not any(
+            getattr(entry.code, "co_name", None) == "__init__"
+            and getattr(entry.code, "co_filename", "").endswith(
+                "/pydantic/type_adapter.py",
+            )
+            for entry in profiler.getstats()
+        )
+        # A compiled schema must still reject a new invalid value.
+        with pytest.raises(ValueError):
+            provider.default_install_args_handler("")
+
     def test_path_validation_reuses_schema_but_rechecks_files(self, tmp_path):
         from abxpkg.base_types import bin_abspath, bin_abspaths
 

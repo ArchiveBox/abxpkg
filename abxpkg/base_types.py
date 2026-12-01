@@ -116,9 +116,14 @@ def validate_PATH(PATH: str | list[str]) -> str:
 PATHStr = Annotated[str, BeforeValidator(validate_PATH)]
 
 
-def func_takes_args_or_kwargs(lambda_func: Callable[..., Any]) -> bool:
+def func_takes_args_or_kwargs(
+    lambda_func: Callable[..., Any],
+    *,
+    signature: inspect.Signature | None = None,
+) -> bool:
     """returns True if a lambda func takes args/kwargs of any kind, otherwise false if it's pure/argless"""
-    signature = inspect.signature(lambda_func)
+    if signature is None:
+        signature = inspect.signature(lambda_func)
     return any(
         parameter.kind
         in (
@@ -394,3 +399,4 @@ _SHA256_ADAPTER = TypeAdapter(Sha256, config=ConfigDict(defer_build=True))
 _MTIME_NS_ADAPTER = TypeAdapter(MTimeNs, config=ConfigDict(defer_build=True))
 _EUID_ADAPTER = TypeAdapter(EUID, config=ConfigDict(defer_build=True))
 _INSTALL_ARGS_ADAPTER = TypeAdapter(InstallArgs, config=ConfigDict(defer_build=True))
+_BIN_NAME_ADAPTER = TypeAdapter(BinName, config=ConfigDict(defer_build=True))

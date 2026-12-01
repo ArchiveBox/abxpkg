@@ -14,8 +14,9 @@ from pathlib import Path
 from typing import ClassVar, Self, cast
 
 from .config import user_cache_path
-from pydantic import Field, TypeAdapter, computed_field, model_validator
+from pydantic import Field, computed_field, model_validator
 
+from .base_types import _HOST_BIN_PATH_ADAPTER, _INSTALL_ARGS_ADAPTER, _BIN_NAME_ADAPTER
 from .base_types import (
     BinName,
     BinProviderName,
@@ -196,7 +197,7 @@ class PnpmProvider(BinProvider):
             return ("puppeteer", "@puppeteer/browsers")
         if str(bin_name) in {"browsers", "puppeteer-browsers"}:
             return ("@puppeteer/browsers",)
-        return TypeAdapter(InstallArgs).validate_python(
+        return _INSTALL_ARGS_ADAPTER.validate_python(
             super().default_install_args_handler(bin_name, **context)
             or [str(bin_name)],
         )
@@ -1050,7 +1051,7 @@ class PnpmProvider(BinProvider):
             if not os.access(entry, os.R_OK):
                 continue
             try:
-                cli_paths[entry.name] = TypeAdapter(HostBinPath).validate_python(entry)
+                cli_paths[entry.name] = _HOST_BIN_PATH_ADAPTER.validate_python(entry)
             except ValueError:
                 continue
         return cli_paths
@@ -1072,11 +1073,11 @@ class PnpmProvider(BinProvider):
         if link_path.is_file() and not link_path.is_symlink():
             try:
                 if link_path.read_text() == wrapper:
-                    return TypeAdapter(HostBinPath).validate_python(link_path)
+                    return _HOST_BIN_PATH_ADAPTER.validate_python(link_path)
             except OSError:
                 pass
         self._write_executable_wrapper(link_path, wrapper)
-        return TypeAdapter(HostBinPath).validate_python(link_path)
+        return _HOST_BIN_PATH_ADAPTER.validate_python(link_path)
 
     @staticmethod
     def _write_executable_wrapper(path: Path, contents: str) -> None:
@@ -1134,11 +1135,11 @@ class PnpmProvider(BinProvider):
         if link_path.is_file() and not link_path.is_symlink():
             try:
                 if link_path.read_text() == wrapper:
-                    return TypeAdapter(HostBinPath).validate_python(link_path)
+                    return _HOST_BIN_PATH_ADAPTER.validate_python(link_path)
             except OSError:
                 pass
         self._write_executable_wrapper(link_path, wrapper)
-        return TypeAdapter(HostBinPath).validate_python(link_path)
+        return _HOST_BIN_PATH_ADAPTER.validate_python(link_path)
 
     def default_search_handler(
         self,
@@ -1282,11 +1283,11 @@ class PnpmProvider(BinProvider):
             self._raise_proc_error("install", install_args, proc)
         package = self.get_package_names(bin_name, install_args)[0]
         linked_bin_path = self._linked_bin_path(
-            TypeAdapter(BinName).validate_python(bin_name),
+            _BIN_NAME_ADAPTER.validate_python(bin_name),
         )
         if package and (linked_bin_path is None or not linked_bin_path.exists()):
             self._refresh_pnpm_exec_link(
-                TypeAdapter(BinName).validate_python(bin_name),
+                _BIN_NAME_ADAPTER.validate_python(bin_name),
                 package,
                 no_cache=no_cache,
                 require_declared=False,
@@ -1458,7 +1459,7 @@ class PnpmProvider(BinProvider):
                 PATH=str(self.bin_dir) if self.bin_dir else self.PATH,
             )
             if alt_abspath:
-                resolved_abspath = TypeAdapter(HostBinPath).validate_python(
+                resolved_abspath = _HOST_BIN_PATH_ADAPTER.validate_python(
                     alt_abspath,
                 )
                 if str(alt_bin_name) == str(bin_name) or self.bin_dir is None:
@@ -1470,11 +1471,11 @@ class PnpmProvider(BinProvider):
             if package_abspath.is_file():
                 return self._refresh_bin_link(
                     bin_name,
-                    TypeAdapter(HostBinPath).validate_python(package_abspath),
+                    _HOST_BIN_PATH_ADAPTER.validate_python(package_abspath),
                 )
         package_json = package_dir / "package.json"
         if package_json.is_file():
-            return TypeAdapter(HostBinPath).validate_python(package_json)
+            return _HOST_BIN_PATH_ADAPTER.validate_python(package_json)
         return self._refresh_pnpm_exec_link(
             bin_name,
             package or str(bin_name),

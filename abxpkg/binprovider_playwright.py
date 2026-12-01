@@ -12,8 +12,9 @@ from pathlib import Path
 from typing import ClassVar
 from collections.abc import Iterable
 
-from pydantic import Field, TypeAdapter, computed_field
+from pydantic import Field, computed_field
 
+from .base_types import _HOST_BIN_PATH_ADAPTER, _INSTALL_ARGS_ADAPTER
 from .base_types import (
     BinName,
     BinProviderName,
@@ -646,7 +647,7 @@ class PlaywrightProvider(BinProvider):
             raise ValueError(f"{self.name} does not install {browser!r}")
         if str(bin_name) in ("chrome", "chromium"):
             return ("--with-deps", "chromium")
-        return TypeAdapter(InstallArgs).validate_python(
+        return _INSTALL_ARGS_ADAPTER.validate_python(
             super().default_install_args_handler(bin_name, **context)
             or [str(bin_name)],
         )
@@ -708,7 +709,7 @@ class PlaywrightProvider(BinProvider):
                     **context,
                 )
                 if abspath:
-                    return TypeAdapter(HostBinPath).validate_python(abspath)
+                    return _HOST_BIN_PATH_ADAPTER.validate_python(abspath)
             except Exception:
                 return None
             return None

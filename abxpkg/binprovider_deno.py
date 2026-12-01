@@ -11,8 +11,9 @@ from pathlib import Path
 from typing import ClassVar, Self
 
 from .config import user_cache_path
-from pydantic import Field, TypeAdapter, computed_field, model_validator
+from pydantic import Field, computed_field, model_validator
 
+from .base_types import _INSTALL_ARGS_ADAPTER
 from .base_types import (
     BinName,
     BinProviderName,
@@ -113,7 +114,7 @@ class DenoProvider(BinProvider):
             return ("puppeteer", "@puppeteer/browsers")
         if str(bin_name) in {"browsers", "puppeteer-browsers"}:
             return ("@puppeteer/browsers",)
-        return TypeAdapter(InstallArgs).validate_python(
+        return _INSTALL_ARGS_ADAPTER.validate_python(
             super().default_install_args_handler(bin_name, **context)
             or [str(bin_name)],
         )

@@ -5,9 +5,10 @@ import os
 
 from pathlib import Path
 
-from pydantic import Field, TypeAdapter, model_validator, computed_field
+from pydantic import Field, model_validator, computed_field
 from typing import ClassVar, Self
 
+from .base_types import _HOST_BIN_PATH_ADAPTER
 from .base_types import (
     BinProviderName,
     PATHStr,
@@ -289,7 +290,7 @@ class GoGetProvider(BinProvider):
         bin_name_str = str(bin_name)
         abspath = super().default_abspath_handler(bin_name, **context)
         if abspath:
-            return TypeAdapter(HostBinPath).validate_python(abspath)
+            return _HOST_BIN_PATH_ADAPTER.validate_python(abspath)
 
         install_args = context.get("install_args")
         install_target = self.get_package_names(bin_name_str, install_args)[0]
@@ -299,7 +300,7 @@ class GoGetProvider(BinProvider):
         candidate_abspath = bin_abspath(candidate_name, PATH=str(self.bin_dir))
         if candidate_abspath is None:
             return None
-        direct_abspath = TypeAdapter(HostBinPath).validate_python(candidate_abspath)
+        direct_abspath = _HOST_BIN_PATH_ADAPTER.validate_python(candidate_abspath)
         bin_dir = self.bin_dir
         assert bin_dir is not None
         link_path = bin_dir / str(bin_name)
@@ -310,13 +311,13 @@ class GoGetProvider(BinProvider):
         if link_path.is_symlink():
             try:
                 if link_path.readlink() == Path(direct_abspath):
-                    return TypeAdapter(HostBinPath).validate_python(link_path)
+                    return _HOST_BIN_PATH_ADAPTER.validate_python(link_path)
             except OSError:
                 pass
         if link_path.exists() or link_path.is_symlink():
             link_path.unlink(missing_ok=True)
         link_path.symlink_to(direct_abspath)
-        return TypeAdapter(HostBinPath).validate_python(link_path)
+        return _HOST_BIN_PATH_ADAPTER.validate_python(link_path)
 
     def default_version_handler(
         self,

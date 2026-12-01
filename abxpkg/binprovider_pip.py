@@ -10,9 +10,10 @@ from .config import user_cache_path
 
 from pathlib import Path
 from typing import ClassVar, Self
-from pydantic import Field, model_validator, TypeAdapter, computed_field
+from pydantic import Field, model_validator, computed_field
 
 from .binary import Binary
+from .base_types import _HOST_BIN_PATH_ADAPTER
 from .base_types import (
     BinProviderName,
     PATHStr,
@@ -695,7 +696,7 @@ class PipProvider(BinProvider):
         if str(bin_name) == self.INSTALLER_BIN and self.install_root is not None:
             managed_pip = self.install_root / "venv" / "bin" / "pip"
             if managed_pip.is_file() and os.access(managed_pip, os.X_OK):
-                return TypeAdapter(HostBinPath).validate_python(str(managed_pip))
+                return _HOST_BIN_PATH_ADAPTER.validate_python(str(managed_pip))
 
         # try searching for the bin_name in BinProvider.PATH first (fastest)
         try:
@@ -705,7 +706,7 @@ class PipProvider(BinProvider):
                 **context,
             )
             if abspath:
-                return TypeAdapter(HostBinPath).validate_python(abspath)
+                return _HOST_BIN_PATH_ADAPTER.validate_python(abspath)
         except ValueError:
             pass
 
@@ -754,7 +755,7 @@ class PipProvider(BinProvider):
         PATH = str(Path(location).parent.parent.parent / "bin")
         abspath = bin_abspath(str(bin_name), PATH=PATH)
         if abspath:
-            return TypeAdapter(HostBinPath).validate_python(abspath)
+            return _HOST_BIN_PATH_ADAPTER.validate_python(abspath)
 
         location_path = Path(location)
         for library_name in self.get_library_names(str(bin_name)):
@@ -764,7 +765,7 @@ class PipProvider(BinProvider):
                 location_path / f"{normalized_name}.py",
             ):
                 if candidate.exists():
-                    return TypeAdapter(HostBinPath).validate_python(candidate)
+                    return _HOST_BIN_PATH_ADAPTER.validate_python(candidate)
 
         return None
 

@@ -8,13 +8,13 @@ import sys
 from pathlib import Path
 from typing import Any, ClassVar, Self
 
-from pydantic import Field, TypeAdapter, model_validator
+from pydantic import Field, model_validator
 
+from .base_types import _HOST_BIN_PATH_ADAPTER
 from .base_types import (
     DEFAULT_ABXPKG_LIB_DIR,
     BinName,
     BinProviderName,
-    HostBinPath,
     InstallArgs,
     PATHStr,
     abxpkg_install_root_default,
@@ -164,7 +164,7 @@ class BashProvider(EnvProvider):
         """Detect a script version, falling back to literal overrides for pure shell shims."""
         try:
             validated_abspath = (
-                TypeAdapter(HostBinPath).validate_python(abspath) if abspath else None
+                _HOST_BIN_PATH_ADAPTER.validate_python(abspath) if abspath else None
             )
             version = super().default_version_handler(
                 bin_name,

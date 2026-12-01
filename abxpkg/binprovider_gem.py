@@ -5,10 +5,11 @@ import os
 
 from pathlib import Path
 
-from pydantic import Field, TypeAdapter, model_validator, computed_field
+from pydantic import Field, model_validator, computed_field
 from typing import Self, ClassVar
 
 from .binary import Binary
+from .base_types import _HOST_BIN_PATH_ADAPTER
 from .base_types import (
     BinProviderName,
     PATHStr,
@@ -226,7 +227,7 @@ class GemProvider(BinProvider):
             **context,
         )
         if abspath:
-            return TypeAdapter(HostBinPath).validate_python(abspath)
+            return _HOST_BIN_PATH_ADAPTER.validate_python(abspath)
         if isinstance(bin_name, Path):
             return None
         assert self.install_root is not None
