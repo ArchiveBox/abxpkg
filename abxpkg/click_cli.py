@@ -333,6 +333,7 @@ def build_binary(binary_name: str, options: CliOptions, *, dry_run: bool) -> Bin
     )
 
     provider_names = options.provider_names
+    postinstall_scripts = options.postinstall_scripts
     inferred_overrides: dict[str, Any] | None = None
     if provider_names == list(DEFAULT_PROVIDER_NAMES):
         owner_class = PROVIDER_CLASS_BY_INSTALLER_BIN.get(binary_name)
@@ -341,6 +342,10 @@ def build_binary(binary_name: str, options: CliOptions, *, dry_run: bool) -> Bin
         )
         if owner_class is not None and preferred_provider_names:
             inferred_overrides = dict(owner_class.INSTALLER_OVERRIDES)
+            # A direct CLI installer request must use the same bootstrap policy
+            # as INSTALLER_BINARY(). Explicit caller controls still take priority.
+            if postinstall_scripts is None:
+                postinstall_scripts = owner_class.INSTALLER_POSTINSTALL_SCRIPTS
             provider_names = [
                 provider_name
                 for provider_name in preferred_provider_names
@@ -377,7 +382,7 @@ def build_binary(binary_name: str, options: CliOptions, *, dry_run: bool) -> Bin
     for key, value in (
         ("min_version", options.min_version),
         ("max_version", options.max_version),
-        ("postinstall_scripts", options.postinstall_scripts),
+        ("postinstall_scripts", postinstall_scripts),
         ("min_release_age", options.min_release_age),
         ("overrides", merge_binary_overrides(inferred_overrides, options.overrides)),
     ):
@@ -1376,7 +1381,9 @@ def run_binary_command(
         _echo(binary_name)
         return
 
-    if action == "load":
+    # Installation/update already resolved the executable and its provenance.
+    # Reuse load's validated plan writer so the next run need not rediscover it.
+    if action in {"load", "install", "update"}:
         run_context = warm_run_context(options, result.name)
         if run_context is not None:
             _write_cached_execution(result, run_context)

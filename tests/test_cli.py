@@ -973,6 +973,24 @@ def test_warm_load_falls_back_when_context_or_cache_is_not_plain(tmp_path):
     assert "rich_click" in changed_order.stderr
 
 
+def test_install_and_update_prepare_the_shared_exec_cache(tmp_path):
+    options = (f"--lib={tmp_path}", "--binproviders=uv")
+    for action in ("install", "update"):
+        result = _run_abxpkg_cli(*options, action, "black")
+        assert result.returncode == 0, result.stdout + result.stderr
+        run = _run_abxpkg_cli(
+            *options,
+            "run",
+            "black",
+            "--version",
+            env_overrides={"PYTHONPROFILEIMPORTTIME": "1"},
+        )
+        assert run.returncode == 0, run.stdout + run.stderr
+        assert "black," in run.stdout
+        assert "rich_click" not in run.stderr
+        assert "pydantic" not in run.stderr
+
+
 def test_warm_run_uses_cached_exec_plan_without_loading_cli_frameworks(tmp_path):
     args = (
         f"--lib={tmp_path}",
@@ -3400,6 +3418,44 @@ def test_installer_provider_chains_are_host_first(provider_name):
         for preferred_provider in ("node", "bash", "brew", "nix"):
             if preferred_provider in installer_providers:
                 assert installer_providers.index(preferred_provider) < apt_index
+
+
+def test_cli_bootstraps_native_pnpm_with_its_install_script(tmp_path):
+    # Force a real managed installation even on developer machines that have
+    # pnpm on PATH. The env override applies only to this requested binary.
+    result = _run_abxpkg_cli(
+        f"--lib={tmp_path / 'lib'}",
+        "--binproviders=" + ",".join(cli_module.DEFAULT_PROVIDER_NAMES),
+        "--overrides=" + json.dumps({"env": {"abspath": str(tmp_path / "missing")}}),
+        "install",
+        "pnpm",
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    executable = tmp_path / "lib" / "npm" / "node_modules" / ".bin" / "pnpm"
+    version = subprocess.run(
+        [str(executable), "--version"],
+        capture_output=True,
+        text=True,
+    )
+    assert version.returncode == 0, version.stdout + version.stderr
+    assert version.stdout.strip()[0].isdigit()
+
+
+@pytest.mark.parametrize("postinstall_scripts", [None, False, True])
+def test_installer_bootstrap_preserves_explicit_script_policy(
+    tmp_path,
+    postinstall_scripts,
+):
+    options = cli_module.CliOptions(
+        lib_dir=tmp_path,
+        provider_names=list(cli_module.DEFAULT_PROVIDER_NAMES),
+        dry_run=False,
+        debug=False,
+        no_cache=False,
+        postinstall_scripts=postinstall_scripts,
+    )
+    binary = cli_module.build_binary("pnpm", options, dry_run=False)
+    assert binary.postinstall_scripts is (postinstall_scripts is not False)
 
 
 @pytest.mark.parametrize("binary_name", ["go", "brew", "npm"])

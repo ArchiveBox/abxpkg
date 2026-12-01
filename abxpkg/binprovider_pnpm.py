@@ -59,6 +59,9 @@ class PnpmProvider(BinProvider):
         "env",
         "npm",
     )
+    # pnpm's npm package prepares its platform-native executable in install.js;
+    # disabling that bootstrap leaves a non-executable placeholder launcher.
+    INSTALLER_POSTINSTALL_SCRIPTS: ClassVar[bool | None] = True
     FIRST_WRITER_ENV_KEYS: ClassVar[frozenset[str]] = frozenset(
         {"NODE_MODULES_DIR", "NODE_MODULE_DIR"},
     )
