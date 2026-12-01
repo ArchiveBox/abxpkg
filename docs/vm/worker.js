@@ -18,7 +18,9 @@ self.onmessage = async ({ data }) => {
         for (let copied = 0; copied < length;) {
           const index = Math.floor((offset + copied) / partSize);
           if (!parts.has(index)) {
-            parts.set(index, HttpBase.open(new URL(`./abxpkg-__IMAGE_SHA256__.erofs.${index}`, import.meta.url).href, { strict: true, prefetch: false }));
+            // Production disks outlive Pages deployments; a tab may read a
+            // previously untouched package manager long after opening it.
+            parts.set(index, HttpBase.open(new URL(`./abxpkg-__IMAGE_SHA256__.erofs.${index}`, '__ASSET_BASE_URL__' || import.meta.url).href, { strict: true, prefetch: false }));
           }
           const part = await parts.get(index);
           if (part.size !== Math.min(partSize, this.size - index * partSize)) throw new Error('Incomplete VM disk part');

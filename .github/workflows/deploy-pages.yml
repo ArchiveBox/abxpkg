@@ -22,6 +22,9 @@ concurrency:
 
 jobs:
   build:
+    permissions:
+      contents: write
+      actions: read
     # The browser guest uses arm64; build its tools natively instead of under QEMU.
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 45
@@ -84,7 +87,36 @@ jobs:
         env:
           ABXPKG_VM_BUILD_DIR: ${{ runner.temp }}/abxpkg-vm-build
           ABXPKG_VM_SKIP_IMAGE_BUILD: ${{ steps.vm-cache.outputs.cache-hit == 'true' && '1' || '0' }}
+          ABXPKG_VM_ASSET_URL: ${{ github.event_name != 'pull_request' && 'https://tlsnotary.archivebox.io/vm/' || '' }}
         run: node docs/vm/build.mjs "$SITE_OUTPUT/vm"
+      - name: Preserve immutable guest disks
+        if: github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        # Pages replaces its artifact. Releases retain previous disks, while
+        # the public asset endpoint supplies CORS and cached range responses.
+        # Never overwrite an existing part: open VMs still depend on its bytes.
+        run: |
+          uv run --no-sync python - <<'PY'
+          import hashlib, json, os, subprocess
+          from pathlib import Path
+          parts = sorted(Path(os.environ['SITE_OUTPUT'], 'vm').glob('*.erofs.*'))
+          assert parts, 'No guest disk parts'
+          tag = 'vm-' + parts[0].name.split('.')[0].removeprefix('abxpkg-')
+          repo = os.environ['GITHUB_REPOSITORY']
+          found = subprocess.run(['gh', 'release', 'view', tag, '--repo', repo], capture_output=True)
+          if found.returncode:
+              subprocess.run(['gh', 'release', 'create', tag, '--repo', repo, '--target', '${{ steps.source.outputs.revision }}', '--prerelease', '--latest=false', '--title', tag, '--notes', 'Immutable browser VM filesystem.'], check=True)
+          release = json.loads(subprocess.check_output(['gh', 'api', f'repos/{repo}/releases/tags/{tag}']))
+          assets = {asset['name']: asset for asset in release['assets']}
+          for part in parts:
+              if part.name in assets:
+                  asset = assets[part.name]
+                  digest = 'sha256:' + hashlib.sha256(part.read_bytes()).hexdigest()
+                  assert asset['size'] == part.stat().st_size and asset['digest'] == digest, part.name
+              else:
+                  subprocess.run(['gh', 'release', 'upload', tag, str(part), '--repo', repo], check=True)
+          PY
       # END REPOSITORY-SPECIFIC BUILD
 
       - name: Verify website in Chromium
@@ -99,6 +131,10 @@ jobs:
           path: ${{ runner.temp }}/site-evidence
           if-no-files-found: warn
           retention-days: 14
+
+      - name: Exclude release-backed disks from Pages
+        if: github.event_name != 'pull_request'
+        run: rm "$SITE_OUTPUT"/vm/*.erofs.*
 
       - name: Upload website
         uses: actions/upload-pages-artifact@v3

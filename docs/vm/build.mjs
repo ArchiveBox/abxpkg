@@ -122,8 +122,15 @@ try {
   // help transcript stays untouched by this separate verification.
   const initialized = await vm.exec('/opt/venv/bin/abxpkg', ['env'], { env });
   if (initialized.exitCode !== 0 || !initialized.stdout.includes('GOPATH=')) throw new Error(`Guest environment failed: ${initialized.stderr}`);
+  // Setup touches every package manager. Retain only the cached CLI's working
+  // set: otherwise the first visitor downloads Python files one range at a
+  // time, even though the normal abxpkg env cache is already valid.
+  const cleared = await vm.exec('/usr/bin/sudo', ['/bin/sh', '-c', 'sync; echo 3 > /proc/sys/vm/drop_caches']);
+  if (cleared.exitCode !== 0) throw new Error(`Guest cache cleanup failed: ${cleared.stderr}`);
+  const cached = await vm.exec('/opt/venv/bin/abxpkg', ['env'], { env });
+  if (cached.exitCode !== 0 || cached.stdout !== initialized.stdout) throw new Error('Cached guest environment differs');
   await writeFile(join(output, `abxpkg-${digest}.ansi`), transcript);
-  const snapshot = await vm.snapshot({ stop: true });
+  const snapshot = await vm.snapshot({ stop: true, dropCaches: false });
   await outputStream;
   if (snapshot.ttys?.length !== 1) throw new Error('Snapshot lost the terminal');
   const bytes = gzipSync(encodeSnapshot(snapshot));
@@ -134,6 +141,10 @@ try {
   // A successful save alone does not prove that a visitor can resume it.
   const restored = await createKernel({ distro: disk, restore: decodeSnapshot(encodeSnapshot(snapshot)), net: network() });
   try {
+    const started = performance.now();
+    const firstEnv = await restored.exec('/opt/venv/bin/abxpkg', ['env'], { env });
+    if (firstEnv.exitCode !== 0 || firstEnv.stdout !== cached.stdout) throw new Error('Restored guest environment differs');
+    console.log(`First restored abxpkg env: ${(performance.now() - started).toFixed(0)} ms`);
     const terminal = await restored.attach(snapshot.ttys[0]);
     terminal.output.pipeTo(new WritableStream({ write() {} }));
     const result = await restored.exec('/opt/venv/bin/abxpkg', ['--help']);
@@ -151,6 +162,7 @@ try {
     await writeFile(join(output, name), (await readFile(join(here, name), 'utf8')).replaceAll('__IMAGE_SHA256__', digest)
       .replaceAll('__IMAGE_BYTES__', String(imageSize))
       .replaceAll('__IMAGE_PART_BYTES__', String(partSize))
+      .replaceAll('__ASSET_BASE_URL__', process.env.ABXPKG_VM_ASSET_URL || '')
       .replaceAll('__SNAPSHOT_BYTES__', String(bytes.length))
       .replaceAll('__KERNEL_BYTES__', String((await stat(join(output, 'unkernel/unkernel.wasm'))).size)));
   }
