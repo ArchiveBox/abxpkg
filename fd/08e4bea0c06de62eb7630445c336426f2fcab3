@@ -1,0 +1,55 @@
+abxpkg/binprovider_npm.py
+  s_a41e5666b2cb9e::t_77732f6a780ae8 479
+  s_a41e5666b2cb9e::t_4436d48de0341a 480-481
+  s_a41e5666b2cb9e::t_6ba3569580b965 482
+abxpkg/binprovider_pnpm.py
+  s_a41e5666b2cb9e::t_4436d48de0341a 1178-1179
+  s_a41e5666b2cb9e::t_77732f6a780ae8 1177
+  s_a41e5666b2cb9e::t_e7ac9bb15d14f4 1180
+abxpkg/binprovider_uv.py
+  s_a41e5666b2cb9e::t_4436d48de0341a 934-936
+  s_a41e5666b2cb9e::t_77732f6a780ae8 933
+  s_a41e5666b2cb9e::t_f48406c7c37157 937
+abxpkg/binprovider_nix.py
+  s_a41e5666b2cb9e::t_77732f6a780ae8 285
+  s_a41e5666b2cb9e::t_4436d48de0341a 286-287
+abxpkg/binprovider_node.py
+  s_a41e5666b2cb9e::t_77732f6a780ae8 235,305
+  s_a41e5666b2cb9e::t_4436d48de0341a 236-237,306-307
+abxpkg/binprovider_bun.py
+  s_a41e5666b2cb9e::t_77732f6a780ae8 259
+  s_a41e5666b2cb9e::t_4436d48de0341a 260-262
+abxpkg/binprovider_yarn.py
+  s_a41e5666b2cb9e::t_77732f6a780ae8 398
+  s_a41e5666b2cb9e::t_4436d48de0341a 399-400
+  s_a41e5666b2cb9e::t_9b17cd7f73de89 401
+abxpkg/binprovider_deno.py
+  s_a41e5666b2cb9e::t_77732f6a780ae8 248
+  s_a41e5666b2cb9e::t_4436d48de0341a 249-251
+tests/test_module_api.py
+  s_a41e5666b2cb9e::t_e3cc8c7243d9db 2-3,9-17,19-27
+  s_a41e5666b2cb9e::t_2acdd191684eb2 18
+abxpkg/binprovider_apt.py
+  s_a41e5666b2cb9e::t_4436d48de0341a 318
+  s_a41e5666b2cb9e::t_77732f6a780ae8 317
+  s_a41e5666b2cb9e::t_7bd8d3f4643ca7 319
+abxpkg/binprovider_chromewebstore.py
+  s_a41e5666b2cb9e::t_4436d48de0341a 205-206
+  s_a41e5666b2cb9e::t_77732f6a780ae8 204
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "fd08e4bea0c06de62eb7630445c336426f2fcab3",
+  "prompts": {},
+  "sessions": {
+    "s_a41e5666b2cb9e": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a22c04-5939-7053-ab90-939dc07308de",
+        "model": "gpt-6-astra"
+      },
+      "human_author": "Nick Sweeting <git@sweeting.me>"
+    }
+  }
+}
