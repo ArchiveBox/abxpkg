@@ -5,8 +5,6 @@ __package__ = "abxpkg"
 import json
 import os
 import sys
-import urllib.request
-import urllib.parse
 from pathlib import Path
 from typing import ClassVar, Self
 
@@ -396,6 +394,10 @@ class YarnProvider(BinProvider):
                     overrides={self.name: {"install_args": [pkg_name]}},
                 ),
             )
+
+        # Registry search uses HTTP; loading or installing through the CLI does not.
+        import urllib.request
+        import urllib.parse
 
         registry_url = (
             "https://registry.npmjs.org/-/v1/search?text="

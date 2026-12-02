@@ -1,9 +1,30 @@
 import abxpkg
+import subprocess
+import sys
 from abxpkg import EnvProvider
 from abxpkg.__init__ import _PROVIDER_NAME_PRIORITY, _provider_class
 
 
 class TestModuleApi:
+    def test_provider_construction_does_not_import_download_clients(self):
+        # A fresh interpreter exposes import costs that pytest's provider and
+        # network fixtures have already paid before collecting this test.
+        proc = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                "import sys, abxpkg; "
+                "providers = [cls() for cls in abxpkg.ALL_PROVIDERS]; "
+                "assert [p.name for p in providers] == list(abxpkg.ALL_PROVIDER_NAMES); "
+                "assert 'urllib.request' not in sys.modules; "
+                "assert 'tarfile' not in sys.modules",
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert proc.returncode == 0, proc.stderr
+
     def test_public_exports_are_available_directly_and_by_wildcard_import(self):
         public_names = abxpkg.__all__
         namespace = {}

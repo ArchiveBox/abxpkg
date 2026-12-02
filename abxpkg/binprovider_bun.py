@@ -5,8 +5,6 @@ __package__ = "abxpkg"
 import json
 import os
 import sys
-import urllib.request
-import urllib.parse
 from pathlib import Path
 from typing import ClassVar, Self
 
@@ -258,6 +256,10 @@ class BunProvider(BinProvider):
 
         # Bun installs from the npm registry, so the underlying API is the
         # registry's own search endpoint.
+        # Registry search uses HTTP; loading or installing through the CLI does not.
+        import urllib.request
+        import urllib.parse
+
         url = (
             "https://registry.npmjs.org/-/v1/search?text="
             + urllib.parse.quote(str(bin_name))

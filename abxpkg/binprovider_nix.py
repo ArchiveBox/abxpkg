@@ -6,7 +6,6 @@ import json
 import os
 import platform
 import tempfile
-import urllib.request
 
 from pathlib import Path
 
@@ -283,6 +282,9 @@ class NixProvider(BinProvider):
         )
         temp_path = Path(temp_name)
         digest = hashlib.sha256()
+        # Discovery must not load the HTTP/TLS stack used only for downloads.
+        import urllib.request
+
         try:
             request = urllib.request.Request(
                 artifact.url,

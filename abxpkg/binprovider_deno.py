@@ -5,8 +5,6 @@ __package__ = "abxpkg"
 import json
 import os
 import sys
-import urllib.request
-import urllib.parse
 from pathlib import Path
 from typing import ClassVar, Self
 
@@ -247,6 +245,10 @@ class DenoProvider(BinProvider):
 
         # Deno can install from JSR or npm; we hit the npm registry's search
         # endpoint here so the resulting Binary uses ``npm:<name>`` install_args.
+        # Registry search uses HTTP; loading or installing through the CLI does not.
+        import urllib.request
+        import urllib.parse
+
         url = (
             "https://registry.npmjs.org/-/v1/search?text="
             + urllib.parse.quote(str(bin_name))

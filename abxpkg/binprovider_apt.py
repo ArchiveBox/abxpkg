@@ -5,7 +5,6 @@ import fcntl
 import os
 import sys
 import time
-import urllib.request
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -314,6 +313,9 @@ class AptProvider(BinProvider):
         """Install custom apt repository keys and source files declared by overrides."""
         if not self.apt_gpg_keys and not self.apt_sources:
             return False
+
+        # Discovery must not load the HTTP/TLS stack used only for downloads.
+        import urllib.request
 
         for key_url, key_path in self.apt_gpg_keys.items():
             with urllib.request.urlopen(

@@ -7,7 +7,6 @@ import hashlib
 import os
 import re
 import shutil
-import urllib.request
 from pathlib import Path
 from typing import Any, ClassVar, Self
 
@@ -202,6 +201,9 @@ class ChromeWebstoreProvider(BinProvider):
         if not re.fullmatch(r"[a-p]{32}", query):
             return []
         url = f"https://chromewebstore.google.com/detail/extension/{query}"
+        # Discovery must not load the HTTP/TLS stack used only for downloads.
+        import urllib.request
+
         try:
             with urllib.request.urlopen(
                 url,

@@ -6,9 +6,6 @@ import shutil
 import stat
 import subprocess
 import sys
-import urllib.error
-import urllib.parse
-import urllib.request
 from collections.abc import Mapping
 from datetime import UTC
 from importlib.metadata import distributions
@@ -932,6 +929,11 @@ class UvProvider(BinProvider):
         ``uv pip install`` uses to resolve versions.
         """
         from .binary import Binary
+
+        # Registry search uses HTTP; loading or installing through the CLI does not.
+        import urllib.error
+        import urllib.parse
+        import urllib.request
 
         url = f"https://pypi.org/pypi/{urllib.parse.quote(str(bin_name))}/json"
         try:

@@ -6,9 +6,7 @@ import hashlib
 import os
 import platform
 import shutil
-import tarfile
 import tempfile
-import urllib.request
 
 from collections.abc import Mapping
 from pathlib import Path
@@ -234,6 +232,9 @@ class NodeProvider(BinProvider):
         )
         temp_path = Path(temp_name)
         digest = hashlib.sha256()
+        # Discovery must not load the HTTP/TLS stack used only for downloads.
+        import urllib.request
+
         try:
             request = urllib.request.Request(
                 artifact.url,
@@ -301,6 +302,9 @@ class NodeProvider(BinProvider):
         archive_root = artifact.archive_name.removesuffix(".tar.xz").removesuffix(
             ".tar.gz",
         )
+        # Other providers can install without reading a Node distribution archive.
+        import tarfile
+
         with tempfile.TemporaryDirectory(
             dir=self.install_root.parent,
             prefix=".node-install-",

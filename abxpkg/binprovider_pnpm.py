@@ -7,8 +7,6 @@ import os
 import shlex
 import sys
 import tempfile
-import urllib.parse
-import urllib.request
 from collections.abc import Mapping
 from pathlib import Path
 from typing import ClassVar, Self, cast
@@ -1175,6 +1173,10 @@ class PnpmProvider(BinProvider):
                     overrides={self.name: {"install_args": [pkg_name]}},
                 ),
             )
+
+        # Registry search uses HTTP; loading or installing through the CLI does not.
+        import urllib.parse
+        import urllib.request
 
         registry_url = (
             "https://registry.npmjs.org/-/v1/search?text="
