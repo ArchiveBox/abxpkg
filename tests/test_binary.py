@@ -1,3 +1,5 @@
+import cProfile
+import logging
 import tempfile
 from pathlib import Path
 
@@ -21,6 +23,26 @@ from abxpkg.exceptions import (
 
 
 class TestBinary:
+    def test_load_formats_method_names_only_for_enabled_debug_logging(
+        self,
+        tmp_path,
+        caplog,
+    ):
+        binary = Binary(
+            name="python",
+            binproviders=[EnvProvider(install_root=tmp_path / "env")],
+        )
+        for level in (logging.INFO, logging.DEBUG):
+            profiler = cProfile.Profile()
+            with caplog.at_level(level, logger="abxpkg"):
+                loaded = profiler.runcall(binary.load)
+            assert loaded.is_valid
+            formatted = any(
+                getattr(entry.code, "co_name", None) == "_runtime_qualname"
+                for entry in profiler.getstats()
+            )
+            assert formatted == (level == logging.DEBUG)
+
     def test_install_loads_later_provider_before_installing(self, tmp_path):
         uv = UvProvider(install_root=tmp_path / "uv")
         binary = Binary(name="pytest", binproviders=[uv, EnvProvider()])
