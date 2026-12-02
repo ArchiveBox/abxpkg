@@ -86,7 +86,9 @@ def test_interrupted_download_preserves_installed_browser(
             while not finished.wait(0.001):
                 if installer is None:
                     processes = subprocess.check_output(
-                        ['ps', '-axo', 'pid=,ppid=,command='], text=True,
+                        # Ignore terminal/COLUMNS width: long runner cache
+                        # paths must not truncate the real install arguments.
+                        ['ps', '-ww', '-axo', 'pid=,ppid=,command='], text=True,
                     )
                     for line in processes.splitlines():
                         pid, parent, command = line.strip().split(None, 2)
