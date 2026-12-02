@@ -977,6 +977,12 @@ class BinProvider(BaseModel):
         if derived_env_path is None:
             return None
 
+        cache = cache if cache is not None else load_derived_cache(derived_env_path)
+        # No cached record can succeed here. Avoid package ownership/metadata
+        # discovery until a record actually needs those checks.
+        if not cache:
+            return None
+
         if self._is_managed_by_other_provider(abspath, cache=cache):
             # Declining ownership of this path must not invalidate a valid
             # env/bin projection of the same binary into another provider.
@@ -990,7 +996,6 @@ class BinProvider(BaseModel):
         if fingerprints is None:
             return None
 
-        cache = cache if cache is not None else load_derived_cache(derived_env_path)
         cache_context = (
             cache_context
             if cache_context is not None
@@ -1191,8 +1196,8 @@ class BinProvider(BaseModel):
             return None
 
         cache = load_derived_cache(derived_env_path)
-        cache_context = self._cache_context(bin_name)
-        cache_context_hash = self._cache_context_hash(bin_name, cache_context)
+        cache_context = None
+        cache_context_hash = None
         for cached_record in list(cache.values()):
             if not isinstance(cached_record, dict):
                 continue
@@ -1200,6 +1205,12 @@ class BinProvider(BaseModel):
                 "bin_name",
             ) != str(bin_name):
                 continue
+            # A missing name has no context to validate. Resolving its package
+            # arguments here unnecessarily invokes handlers in every fallback
+            # provider before the first installer can run.
+            if cache_context is None:
+                cache_context = self._cache_context(bin_name)
+                cache_context_hash = self._cache_context_hash(bin_name, cache_context)
             if not self._cached_record_matches_context(
                 bin_name,
                 cached_record,

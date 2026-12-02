@@ -36,6 +36,18 @@ from abxpkg.logging import format_subprocess_output
 
 
 class TestBinProvider:
+    def test_missing_cached_binary_does_not_resolve_install_args(self, tmp_path):
+        provider = EnvProvider(install_root=tmp_path / "env")
+        assert provider.load("python") is not None
+        profiler = cProfile.Profile()
+        assert profiler.runcall(provider.load_cached_binary_by_name, "yt-dlp") is None
+        # Cache misses must not resolve package names or invoke handler code.
+        # Those inputs matter only when there is a matching record to validate.
+        assert not any(
+            getattr(entry.code, "co_name", None) == "_cache_context"
+            for entry in profiler.getstats()
+        )
+
     @pytest.mark.parametrize(
         "provider_class, package",
         [
