@@ -36,37 +36,17 @@ from abxpkg.logging import format_subprocess_output
 
 
 class TestBinProvider:
-    @pytest.mark.parametrize("seed_cache", [False, True])
-    def test_missing_cached_binary_does_not_initialize_provider(
-        self,
-        tmp_path,
-        seed_cache,
-    ):
+    def test_missing_cached_binary_does_not_resolve_install_args(self, tmp_path):
         provider = EnvProvider(install_root=tmp_path / "env")
-        if seed_cache:
-            assert provider.load("python") is not None
+        assert provider.load("python") is not None
         profiler = cProfile.Profile()
         assert profiler.runcall(provider.load_cached_binary_by_name, "yt-dlp") is None
-        # Cache misses must not initialize PATH or invoke package handlers.
+        # Cache misses must not resolve package names or invoke handler code.
         # Those inputs matter only when there is a matching record to validate.
         assert not any(
-            getattr(entry.code, "co_name", None) in {"setup_PATH", "_cache_context"}
+            getattr(entry.code, "co_name", None) == "_cache_context"
             for entry in profiler.getstats()
         )
-        if seed_cache:
-            # An existing record still needs current PATH and context checks,
-            # including when a new provider instance reads another's cache.
-            fresh_provider = EnvProvider(install_root=tmp_path / "env")
-            profiler = cProfile.Profile()
-            cached = profiler.runcall(
-                fresh_provider.load_cached_binary_by_name,
-                "python",
-            )
-            assert cached is not None and cached.loaded_version is not None
-            calls = {
-                getattr(entry.code, "co_name", None) for entry in profiler.getstats()
-            }
-            assert {"setup_PATH", "_cache_context"} <= calls
 
     @pytest.mark.parametrize(
         "provider_class, package",

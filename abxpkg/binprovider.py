@@ -1183,21 +1183,10 @@ class BinProvider(BaseModel):
         setup_path: bool = True,
     ) -> ShallowBinary | None:
         if setup_path:
-            # Env checks fallback providers for existing projections. A cache
-            # miss must not initialize every package manager just to discover
-            # there is nothing to validate. Keep setup outside the mutation
-            # lock: it can resolve other providers and acquire their locks.
-            derived_env_path = self.derived_env_path
-            if derived_env_path is None or not any(
-                isinstance(record, dict)
-                and record.get("provider_name") == self.name
-                and record.get("bin_name") == str(bin_name)
-                for record in load_derived_cache(derived_env_path).values()
-            ):
-                return None
+            # Setup can discover the cache's location (e.g. Homebrew's actual
+            # prefix). A miss at the uninitialized root is not evidence that
+            # the initialized provider has no cached binary.
             self.setup_PATH()
-        # Re-read under the lock after setup; the preliminary miss check is
-        # not validated evidence and must never supply a cached binary.
         return self._load_cached_binary_by_name(bin_name)
 
     @mutation_locked
