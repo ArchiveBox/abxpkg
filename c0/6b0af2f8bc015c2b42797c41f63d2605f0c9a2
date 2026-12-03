@@ -1,0 +1,32 @@
+.github/workflows/tests.yml
+  s_e992494a266dfb::t_f47669e5292327 165-169
+  s_e992494a266dfb::t_decbb531eb5e15 32,60,64,216,264
+.github/ci_test_matrix.py
+  s_e992494a266dfb::t_2d2fdaaaec81b6 12,22,32,80,108
+.github/test_ci_test_matrix.py
+  s_e992494a266dfb::t_a03966640c5426 58
+.github/workflows/deploy-pages.yml
+  s_e992494a266dfb::t_e9b0ccdc4c11e2 29
+.github/workflows/docs.yml
+  s_e992494a266dfb::t_067a76d20daf1e 21,36,81
+.github/workflows/release-candidate.yml
+  s_e992494a266dfb::t_c74274d73372b6 18
+.github/workflows/release.yml
+  s_e992494a266dfb::t_155d6363159706 26,78
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "c06b0af2f8bc015c2b42797c41f63d2605f0c9a2",
+  "prompts": {},
+  "sessions": {
+    "s_e992494a266dfb": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a21b00-614e-76e3-8c96-eb0b6a9dc69d",
+        "model": "gpt-6-astra"
+      },
+      "human_author": "Nick Sweeting <git@sweeting.me>"
+    }
+  }
+}
