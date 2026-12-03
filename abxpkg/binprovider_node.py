@@ -5,6 +5,7 @@ __package__ = "abxpkg"
 import hashlib
 import os
 import platform
+import re
 import shutil
 import tempfile
 
@@ -30,7 +31,7 @@ from .binprovider import BinProvider, log_method_call, remap_kwargs
 from .semver import SemVer
 
 
-NODE_VERSION = "26.14.0"
+NODE_VERSION = "26"
 NODE_BINARIES = frozenset({"node", "npm", "npx", "corepack"})
 
 
@@ -38,25 +39,14 @@ class NodeArtifact(NamedTuple):
     archive_name: str
     url: str
     sha256: str
+    version: str
 
 
-NODE_ARTIFACTS: dict[tuple[str, str], tuple[str, str]] = {
-    ("linux", "x86_64"): (
-        f"node-v{NODE_VERSION}-linux-x64.tar.xz",
-        "9d71dc178e15eb59247e7acfc863b1ad501d0c8feffbec81ff775d43cfb0e8f1",
-    ),
-    ("linux", "arm64"): (
-        f"node-v{NODE_VERSION}-linux-arm64.tar.xz",
-        "99064162db575e6a4cf77a6c34ea278b41d535808078766ec6ebd833915e872b",
-    ),
-    ("darwin", "x86_64"): (
-        f"node-v{NODE_VERSION}-darwin-x64.tar.gz",
-        "beb83702da2b17cef03a9b714ece776ccdc4cc424c21d6403e4f5d12d9a74ce8",
-    ),
-    ("darwin", "arm64"): (
-        f"node-v{NODE_VERSION}-darwin-arm64.tar.gz",
-        "1c65aaa7d4f1a86e3448f09c536ea45f6e23e2ef472390eee080e9a8deb9a1fe",
-    ),
+NODE_ARTIFACTS: dict[tuple[str, str], str] = {
+    ("linux", "x86_64"): "linux-x64.tar.xz",
+    ("linux", "arm64"): "linux-arm64.tar.xz",
+    ("darwin", "x86_64"): "darwin-x64.tar.gz",
+    ("darwin", "arm64"): "darwin-arm64.tar.gz",
 }
 
 
@@ -64,6 +54,7 @@ def node_artifact(
     *,
     system: str | None = None,
     machine: str | None = None,
+    timeout: int = 120,
 ) -> NodeArtifact:
     normalized_machine = (machine or platform.machine()).lower()
     if normalized_machine in {"amd64", "x64"}:
@@ -76,18 +67,41 @@ def node_artifact(
             "NodeProvider official Linux binaries require glibc; musl is unsupported",
         )
     try:
-        archive_name, sha256 = NODE_ARTIFACTS[target]
+        suffix = NODE_ARTIFACTS[target]
     except KeyError as err:
         supported = ", ".join(f"{os_name}/{arch}" for os_name, arch in NODE_ARTIFACTS)
         raise RuntimeError(
             f"NodeProvider does not support {target[0]}/{target[1]}; "
             f"supported targets are {supported}",
         ) from err
-    return NodeArtifact(
-        archive_name=archive_name,
-        url=f"https://nodejs.org/dist/v{NODE_VERSION}/{archive_name}",
-        sha256=sha256,
+    # Resolve the version and checksum from one manifest, only at install/update
+    # time. Use its immutable release URL so a new latest release cannot change
+    # the archive between checksum lookup and download.
+    import urllib.request
+
+    manifest_url = f"https://nodejs.org/dist/latest-v{NODE_VERSION}.x/SHASUMS256.txt"
+    pattern = re.compile(
+        rf"([a-fA-F0-9]{{64}})\s+(node-v({re.escape(NODE_VERSION)}\.\d+\.\d+)-{re.escape(suffix)})",
     )
+    artifacts = []
+    with urllib.request.urlopen(manifest_url, timeout=timeout) as response:
+        for line in response:
+            match = pattern.fullmatch(line.decode("ascii").strip())
+            if match:
+                sha256, archive_name, version = match.groups()
+                artifacts.append(
+                    NodeArtifact(
+                        archive_name=archive_name,
+                        url=f"https://nodejs.org/dist/v{version}/{archive_name}",
+                        sha256=sha256.lower(),
+                        version=version,
+                    ),
+                )
+    if len(artifacts) != 1:
+        raise RuntimeError(
+            f"Expected one checksum for Node {NODE_VERSION} {suffix} in {manifest_url}",
+        )
+    return artifacts[0]
 
 
 class NodeProvider(BinProvider):
@@ -185,7 +199,7 @@ class NodeProvider(BinProvider):
         bin_name: BinName,
         **context,
     ) -> str:
-        return f"https://nodejs.org/download/release/v{NODE_VERSION}/"
+        return f"https://nodejs.org/download/release/latest-v{NODE_VERSION}.x/"
 
     def default_abspath_handler(
         self,
@@ -200,9 +214,9 @@ class NodeProvider(BinProvider):
     def _download_archive(
         self,
         *,
+        artifact: NodeArtifact,
         no_cache: bool,
     ) -> tuple[NodeArtifact, Path]:
-        artifact = node_artifact()
         assert self.install_root is not None
         cache_root = (
             abxpkg_ephemeral_cache_dir_default("node")
@@ -210,7 +224,7 @@ class NodeProvider(BinProvider):
             else abxpkg_cache_dir_default("node")
             or self.install_root.parent / "cache" / "node"
         )
-        cache_dir = cache_root / f"v{NODE_VERSION}"
+        cache_dir = cache_root / f"v{artifact.version}"
         cache_dir.mkdir(parents=True, exist_ok=True)
         archive_path = cache_dir / artifact.archive_name
 
@@ -286,7 +300,16 @@ class NodeProvider(BinProvider):
                 f"NodeProvider only supports node@{NODE_VERSION}, not "
                 f"{', '.join(map(str, requested_args))}",
             )
-        installed_version = SemVer.parse(NODE_VERSION)
+        if (
+            str(bin_name) == "node"
+            and min_version
+            and min_version.major > int(NODE_VERSION)
+        ):
+            raise ValueError(
+                f"NodeProvider installs Node {NODE_VERSION}, below required {min_version}",
+            )
+        artifact = node_artifact(timeout=timeout or self.install_timeout)
+        installed_version = SemVer.parse(artifact.version)
         if (
             str(bin_name) == "node"
             and min_version
@@ -294,10 +317,13 @@ class NodeProvider(BinProvider):
             and installed_version < min_version
         ):
             raise ValueError(
-                f"NodeProvider ships Node {NODE_VERSION}, below required {min_version}",
+                f"Latest Node {NODE_VERSION} is {artifact.version}, below required {min_version}",
             )
 
-        artifact, archive_path = self._download_archive(no_cache=no_cache)
+        artifact, archive_path = self._download_archive(
+            artifact=artifact,
+            no_cache=no_cache,
+        )
         assert self.install_root is not None
         archive_root = artifact.archive_name.removesuffix(".tar.xz").removesuffix(
             ".tar.gz",
@@ -336,7 +362,7 @@ class NodeProvider(BinProvider):
                         else:
                             os.chown(path, self.EUID, target_gid)
 
-        return f"Installed Node.js {NODE_VERSION} from {artifact.url}"
+        return f"Installed Node.js {artifact.version} from {artifact.url}"
 
     default_update_handler = default_install_handler
 

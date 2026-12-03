@@ -17,6 +17,46 @@ from abxpkg.exceptions import BinaryInstallError, BinProviderInstallError
 
 
 class TestUvProvider:
+    @pytest.mark.parametrize("managed", [True, False])
+    def test_available_python_is_reused_without_downloads(self, tmp_path, managed):
+        import subprocess
+
+        env = {
+            **os.environ,
+            "UV_PYTHON_INSTALL_DIR": str(tmp_path / "python-downloads"),
+            "UV_PYTHON_PREFERENCE": "managed",
+            "UV_PYTHON_DOWNLOADS": "never",
+            "UV_TOOL_DIR": str(tmp_path / "tools"),
+            "UV_TOOL_BIN_DIR": str(tmp_path / "bin"),
+        }
+        root = tmp_path / "managed" if managed else None
+        script = f"""
+from pathlib import Path
+import sys
+from abxpkg import UvProvider
+provider = UvProvider(install_root={repr(str(root)) if root is not None else "None"}, postinstall_scripts=True, min_release_age=0)
+installed = provider.install('cowsay')
+assert installed is not None
+result = installed.exec(cmd=['-t', 'existing Python'])
+assert result.returncode == 0, result.stderr
+assert 'existing Python' in result.stdout
+python = Path({str(root / "venv/bin/python" if root else tmp_path / "tools/cowsay/bin/python")!r})
+assert python.is_symlink()
+assert python.resolve().is_file()
+assert not python.resolve().is_relative_to(Path({str(tmp_path / "python-downloads")!r}))
+assert not list(Path({str(tmp_path / "python-downloads")!r}).glob('cpython-*'))
+"""
+        # These are real uv installs with interpreter downloads disabled. Even
+        # a managed preference must reuse an available suitable Python.
+        result = subprocess.run(
+            [sys.executable, "-c", script],
+            env=env,
+            text=True,
+            capture_output=True,
+            timeout=120,
+        )
+        assert result.returncode == 0, result.stdout + result.stderr
+
     @pytest.mark.parametrize("missing_python", ["missing", "dangling"])
     def test_install_replaces_venv_with_unavailable_interpreter(
         self,

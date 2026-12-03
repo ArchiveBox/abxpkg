@@ -424,7 +424,7 @@ for requested in (None, "musl", "musl-cli"):
         test_machine.require_tool("node")
 
         with tempfile.TemporaryDirectory() as temp_dir:
-            temp_path = Path(temp_dir)
+            temp_path = Path(temp_dir).resolve()
             lib_dir = temp_path / "lib"
             host_pnpm = Binary(
                 name="pnpm",
@@ -484,8 +484,7 @@ for requested in (None, "musl", "musl-cli"):
         managed = Binary(
             name="node",
             binproviders=[NodeProvider(install_root=lib_dir / "node")],
-            min_version=SemVer("26.14.0"),
-            max_version=SemVer("26.14.0"),
+            min_version=SemVer("26.0.0"),
         ).install()
         assert managed.loaded_abspath is not None
         assert managed.loaded_abspath.resolve() != host_node.resolve()
