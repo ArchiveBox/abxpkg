@@ -1,0 +1,61 @@
+tests/test_aptprovider.py
+  s_a41e5666b2cb9e::t_3bf756a992a352 41-42
+abxpkg/binprovider.py
+  s_a41e5666b2cb9e::t_3bf756a992a352 1981-1983,5462-5465,5470-5471,5473,5476-5478,5480
+  s_a41e5666b2cb9e::t_4389bfc2f6cc3d 2189
+  s_a41e5666b2cb9e::t_10e0e08b4d9fa6 2190-2192
+  s_a41e5666b2cb9e::t_a076edfab62565 2195
+  s_a41e5666b2cb9e::t_9b7607dbc9d20a 1984
+abxpkg/click_cli.py
+  s_a41e5666b2cb9e::t_3bf756a992a352 215-218
+abxpkg/binprovider_apt.py
+  s_a41e5666b2cb9e::t_3bf756a992a352 119-122,138,149
+pyproject.toml
+  s_a41e5666b2cb9e::t_3bf756a992a352 80-82,89,113
+hatch_build.py
+  s_a41e5666b2cb9e::t_3bf756a992a352 32-34,39-40,42
+  s_a41e5666b2cb9e::t_478da0420c2f0b 1-6,8-26,44-51
+  s_a41e5666b2cb9e::t_eb4db53696b220 7,27-31,35-38,43
+  s_a41e5666b2cb9e::t_9425fed54ef05f 41
+tests/test_module_api.py
+  s_a41e5666b2cb9e::t_3bf756a992a352 4-6,12-103
+abxpkg/binprovider_pnpm.py
+  s_a41e5666b2cb9e::t_10e0e08b4d9fa6 361-363,365-368,371-373,375-378
+  s_a41e5666b2cb9e::t_3d6663741e73e3 12
+abxpkg/__init__.py
+  s_a41e5666b2cb9e::t_3bf756a992a352 81-88,104,127,155,200,226,309,478
+docs/vm/Dockerfile
+  s_a41e5666b2cb9e::t_3bf756a992a352 40
+abxpkg/binprovider_uv.py
+  s_a41e5666b2cb9e::t_3bf756a992a352 12,39-41,233,748-750,790-791,823-824,887-891,896,1274-1280
+.github/workflows/deploy-pages.yml
+  s_a41e5666b2cb9e::t_3bf756a992a352 74
+docs/vm/Dockerfile.dockerignore
+  s_a41e5666b2cb9e::t_3bf756a992a352 3
+uv.lock
+  s_1cccbdc93e7585::t_90f43539ed4ef7 65,107,687-702,1505-1522
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "f4512789dd1b90ec365e9904e33a7fefb8bdb5d6",
+  "prompts": {},
+  "sessions": {
+    "s_1cccbdc93e7585": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a22c67-b0ab-77c1-addc-8c01d1cdde40",
+        "model": "gpt-6.2-astra"
+      },
+      "human_author": "Nick Sweeting <git@sweeting.me>"
+    },
+    "s_a41e5666b2cb9e": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a22c04-5939-7053-ab90-939dc07308de",
+        "model": "gpt-6-astra"
+      },
+      "human_author": "Nick Sweeting <git@sweeting.me>"
+    }
+  }
+}
