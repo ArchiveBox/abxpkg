@@ -31,6 +31,10 @@ jobs:
       ready: ${{ steps.verified.outputs.ready }}
       candidate_run_id: ${{ steps.verified.outputs.candidate_run_id }}
     steps:
+      - name: Set up Node.js 26
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '26'
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           fetch-depth: 0
@@ -89,6 +93,10 @@ jobs:
       RELEASE_BRANCH: main
       REQUIRED_TEST_RUN_ID: ${{ needs.candidate.outputs.candidate_run_id }}
     steps:
+      - name: Set up Node.js 26
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '26'
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           fetch-depth: 0

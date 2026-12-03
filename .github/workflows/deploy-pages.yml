@@ -31,6 +31,10 @@ jobs:
     outputs:
       revision: ${{ steps.source.outputs.revision }}
     steps:
+      - name: Set up Node.js 26
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '26'
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.event_name == 'pull_request' && github.ref || env.DEFAULT_BRANCH }}
@@ -59,9 +63,6 @@ jobs:
           uv run --no-sync pytest -xq tests/test_docs.py
           uv run --no-sync python docs/generate.py
 
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
-        with:
-          node-version: "26"
       - name: Install browser VM SDK
         run: npm ci --ignore-scripts --prefix docs/vm
       - name: Restore guest filesystem
@@ -154,6 +155,10 @@ jobs:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
+      - name: Set up Node.js 26
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '26'
       - uses: actions/configure-pages@v5
       - uses: actions/deploy-pages@v4
         id: deployment
