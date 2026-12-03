@@ -17,6 +17,25 @@ from abxpkg.exceptions import BinaryInstallError, BinProviderInstallError
 
 
 class TestUvProvider:
+    def test_host_installer_cache_does_not_scan_managed_packages(self, tmp_path):
+        import cProfile
+
+        provider = UvProvider(install_root=tmp_path / "uv")
+        installer = provider.INSTALLER_BINARY()
+        assert installer.loaded_abspath is not None
+        assert installer.exec(cmd=["--version"]).returncode == 0
+
+        profiler = cProfile.Profile()
+        restored = profiler.runcall(
+            UvProvider(install_root=tmp_path / "uv").INSTALLER_BINARY,
+        )
+        assert restored.loaded_abspath == installer.loaded_abspath
+        assert restored.loaded_version == installer.loaded_version
+        assert not any(
+            getattr(entry.code, "co_name", None) == "_version_requirements"
+            for entry in profiler.getstats()
+        )
+
     @pytest.mark.parametrize("managed", [True, False])
     def test_available_python_is_reused_without_downloads(self, tmp_path, managed):
         import subprocess
@@ -45,6 +64,7 @@ assert python.is_symlink()
 assert python.resolve().is_file()
 assert not python.resolve().is_relative_to(Path({str(tmp_path / "python-downloads")!r}))
 assert not list(Path({str(tmp_path / "python-downloads")!r}).glob('cpython-*'))
+assert 'packaging.requirements' not in sys.modules
 """
         # These are real uv installs with interpreter downloads disabled. Even
         # a managed preference must reuse an available suitable Python.

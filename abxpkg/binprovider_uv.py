@@ -746,6 +746,18 @@ class UvProvider(BinProvider):
         bin_name: BinName,
         venv_root: Path | None = None,
     ) -> list["Requirement"]:
+        # Every PEP 440 version constraint contains an operator. Unversioned
+        # package names cannot contribute a constraint, so avoid importing the
+        # full requirement parser just to discard them. Any potential constraint
+        # still goes through packaging, including extras and environment markers.
+        arguments = [
+            argument
+            for argument in self.get_install_args(bin_name, quiet=True)
+            if any(operator in argument for operator in "<>=!~")
+        ]
+        if not arguments:
+            return []
+
         from packaging.requirements import InvalidRequirement, Requirement
 
         environment = {}
@@ -758,7 +770,7 @@ class UvProvider(BinProvider):
                         value.strip().split(".")[:2],
                     )
         requirements = []
-        for argument in self.get_install_args(bin_name, quiet=True):
+        for argument in arguments:
             try:
                 requirement = Requirement(argument)
             except InvalidRequirement:
@@ -820,22 +832,30 @@ class UvProvider(BinProvider):
         if cache_info is None or self.install_root is None:
             return cache_info
 
-        from packaging.utils import canonicalize_name
-
-        package_name = self.get_package_names(str(bin_name))[0]
         venv_roots = self._managed_venv_roots(str(bin_name))
+        original_abspath = Path(abspath).expanduser().absolute()
+        resolved_abspath = original_abspath.resolve(strict=False)
         owning_venv = next(
             (
                 venv_root
                 for venv_root in venv_roots
-                if Path(abspath)
-                .resolve(strict=False)
-                .is_relative_to(
+                if original_abspath.is_relative_to(venv_root)
+                or resolved_abspath.is_relative_to(
                     venv_root.resolve(strict=False),
                 )
             ),
-            venv_roots[0] if venv_roots else self.install_root / "venv",
+            None,
         )
+        # A host installer is a dependency, not a package in our first venv.
+        # Its owner validates its state; scanning unrelated package metadata
+        # both wastes cold-start work and couples its cache to that environment.
+        # Retain the lexical path too: a venv's Python can link outside the venv.
+        if owning_venv is None:
+            return cache_info
+
+        from packaging.utils import canonicalize_name
+
+        package_name = self.get_package_names(str(bin_name))[0]
         venv_python = owning_venv / "bin" / "python"
         if venv_python.exists():
             cache_info["fingerprint_paths"].append(venv_python)
