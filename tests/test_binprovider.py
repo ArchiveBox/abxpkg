@@ -36,6 +36,33 @@ from abxpkg.logging import format_subprocess_output
 
 
 class TestBinProvider:
+    @pytest.mark.parametrize(
+        "handler_type",
+        ["Abspath", "Version", "InstallArgs", "Install", "Action", "DocsUrl"],
+    )
+    def test_string_handler_overrides_need_no_method_name_validation(
+        self,
+        handler_type,
+    ):
+        from pydantic import ConfigDict, TypeAdapter, ValidationError
+        from abxpkg import binprovider
+
+        adapter = TypeAdapter(
+            getattr(binprovider, f"{handler_type}HandlerValue"),
+            config=ConfigDict(arbitrary_types_allowed=True),
+        )
+        profiler = cProfile.Profile()
+        for value in ("self.default_install_handler", "yt-dlp", ""):
+            assert profiler.runcall(adapter.validate_python, value) == value
+        # These handlers accept literal strings as well as method references.
+        # Testing each string as a method first cannot reject any extra input.
+        assert not any(
+            getattr(entry.code, "co_name", None) == "is_name_of_method_on_self"
+            for entry in profiler.getstats()
+        )
+        with pytest.raises(ValidationError):
+            adapter.validate_python({"invalid": "handler"})
+
     def test_missing_cached_binary_does_not_resolve_install_args(self, tmp_path):
         provider = EnvProvider(install_root=tmp_path / "env")
         assert provider.load("python") is not None

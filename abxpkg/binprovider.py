@@ -5334,7 +5334,9 @@ AbspathFuncReturnValue = str | HostBinPath | None
 VersionFuncReturnValue = (
     str | list[str] | tuple[int, ...] | tuple[str, ...] | SemVer | None
 )  # list[str] is also accepted as an argv override for version probes
-InstallArgsFuncReturnValue = list[str] | tuple[str, ...] | str | InstallArgs | None
+# The plain list/tuple branches already accept these values. Including the
+# annotated InstallArgs again builds an unused validator in every provider.
+InstallArgsFuncReturnValue = list[str] | tuple[str, ...] | str | None
 PackagesFuncReturnValue = InstallArgsFuncReturnValue
 InstallFuncReturnValue = str | None
 ActionFuncReturnValue = str | bool | None
@@ -5443,39 +5445,26 @@ ActionFuncWithNoArgs = Callable[[], ActionFuncReturnValue]
 DocsUrlFuncWithNoArgs = Callable[[], DocsUrlFuncReturnValue]
 SearchFuncWithNoArgs = Callable[[], SearchFuncReturnValue]
 
+# These return types already include str, so a separate SelfMethodName branch
+# only repeats schema construction and string validation. Method references
+# are still resolved by _get_handler_for_action; search alone requires the
+# restricted string type because it does not accept literal string results.
 AbspathHandlerValue = (
-    SelfMethodName
-    | AbspathFuncWithNoArgs
-    | AbspathFuncWithArgs
-    | AbspathFuncReturnValue
+    AbspathFuncWithNoArgs | AbspathFuncWithArgs | AbspathFuncReturnValue
 )
 VersionHandlerValue = (
-    SelfMethodName
-    | VersionFuncWithNoArgs
-    | VersionFuncWithArgs
-    | VersionFuncReturnValue
+    VersionFuncWithNoArgs | VersionFuncWithArgs | VersionFuncReturnValue
 )
 InstallArgsHandlerValue = (
-    SelfMethodName
-    | InstallArgsFuncWithNoArgs
-    | InstallArgsFuncWithArgs
-    | InstallArgsFuncReturnValue
+    InstallArgsFuncWithNoArgs | InstallArgsFuncWithArgs | InstallArgsFuncReturnValue
 )
 PackagesHandlerValue = InstallArgsHandlerValue
 InstallHandlerValue = (
-    SelfMethodName
-    | InstallFuncWithNoArgs
-    | InstallFuncWithArgs
-    | InstallFuncReturnValue
+    InstallFuncWithNoArgs | InstallFuncWithArgs | InstallFuncReturnValue
 )
-ActionHandlerValue = (
-    SelfMethodName | ActionFuncWithNoArgs | ActionFuncWithArgs | ActionFuncReturnValue
-)
+ActionHandlerValue = ActionFuncWithNoArgs | ActionFuncWithArgs | ActionFuncReturnValue
 DocsUrlHandlerValue = (
-    SelfMethodName
-    | DocsUrlFuncWithNoArgs
-    | DocsUrlFuncWithArgs
-    | DocsUrlFuncReturnValue
+    DocsUrlFuncWithNoArgs | DocsUrlFuncWithArgs | DocsUrlFuncReturnValue
 )
 SearchHandlerValue = (
     SelfMethodName | SearchFuncWithNoArgs | SearchFuncWithArgs | SearchFuncReturnValue
