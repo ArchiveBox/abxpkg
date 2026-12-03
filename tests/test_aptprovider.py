@@ -38,7 +38,8 @@ print(json.dumps({'PATH': provider.PATH, 'commands': commands}))
         assert proc.returncode == 0, proc.stderr
         result = json.loads(proc.stdout)
         commands = {Path(command).name for command in result["commands"]}
-        assert {"dpkg", "dpkg-query"} <= commands
+        assert "dpkg-query" in commands
+        assert "dpkg" not in commands
         assert "sudo" not in commands
         assert any(Path(path).name == "bin" for path in result["PATH"].split(":"))
 

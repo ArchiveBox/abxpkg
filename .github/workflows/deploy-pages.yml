@@ -71,7 +71,7 @@ jobs:
           path: ${{ runner.temp }}/abxpkg-vm-build
           # Rebuild for library, image setup and SDK changes. UI-only edits
           # reuse the filesystem; the prebooted snapshot is always regenerated.
-          key: abxpkg-vm-${{ hashFiles('abxpkg/**', 'docs/vm/Dockerfile*', 'docs/vm/*.crt', 'docs/vm/build.mjs', 'docs/vm/package*.json', 'pyproject.toml', 'uv.lock', 'README.md', 'LICENSE', '.github/workflows/deploy-pages.yml', '!abxpkg/**/__pycache__/**', '!docs/vm/node_modules/**') }}
+          key: abxpkg-vm-${{ hashFiles('abxpkg/**', 'hatch_build.py', 'docs/vm/Dockerfile*', 'docs/vm/*.crt', 'docs/vm/build.mjs', 'docs/vm/package*.json', 'pyproject.toml', 'uv.lock', 'README.md', 'LICENSE', '.github/workflows/deploy-pages.yml', '!abxpkg/**/__pycache__/**', '!docs/vm/node_modules/**') }}
       - name: Download pinned base image
         if: steps.vm-cache.outputs.cache-hit != 'true'
         env:

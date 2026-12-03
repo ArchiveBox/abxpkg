@@ -78,6 +78,14 @@ _PROVIDER_DEFAULT_PLATFORMS = {
 _provider_singletons: dict[str, object] = {}
 
 
+def _load_provider_metadata() -> None:
+    # Wheel builds replace this with the existing discovery caches, generated
+    # from these same source helpers. Keep it lazy so cached CLI commands that
+    # need no provider classes pay no cost for the full export/installer maps.
+    # Editable/source installs continue to discover their current source files.
+    pass
+
+
 def prepare_script_exec_plan(script_path, *, env=None) -> bool:
     from .click_cli import prepare_script_exec_plan as prepare
 
@@ -93,6 +101,7 @@ def _module_path(module_name: str) -> str:
 
 
 def _provider_module_names() -> tuple[str, ...]:
+    _load_provider_metadata()
     global _PROVIDER_MODULE_NAMES_CACHE
     if _PROVIDER_MODULE_NAMES_CACHE is not None:
         return _PROVIDER_MODULE_NAMES_CACHE
@@ -115,6 +124,7 @@ def _provider_module_names() -> tuple[str, ...]:
 
 
 def _public_names_in_module(module_name: str) -> tuple[str, ...]:
+    _load_provider_metadata()
     if module_name in _PUBLIC_NAMES_BY_MODULE_CACHE:
         return _PUBLIC_NAMES_BY_MODULE_CACHE[module_name]
     names: list[str] = []
@@ -142,6 +152,7 @@ def _public_names_in_module(module_name: str) -> tuple[str, ...]:
 
 
 def _export_modules_by_name() -> dict[str, str]:
+    _load_provider_metadata()
     global _EXPORT_MODULES_BY_NAME_CACHE
     if _EXPORT_MODULES_BY_NAME_CACHE is not None:
         return _EXPORT_MODULES_BY_NAME_CACHE
@@ -186,6 +197,7 @@ def _provider_name_from_class_name(class_name: str) -> str:
 
 
 def _provider_class_names_by_name() -> dict[str, tuple[str, str]]:
+    _load_provider_metadata()
     global _PROVIDER_CLASS_NAMES_BY_NAME_CACHE
     if _PROVIDER_CLASS_NAMES_BY_NAME_CACHE is not None:
         return _PROVIDER_CLASS_NAMES_BY_NAME_CACHE
@@ -211,6 +223,7 @@ def _provider_class_names_by_name() -> dict[str, tuple[str, str]]:
 
 def _provider_class_literal_fields_by_name() -> dict[str, dict[str, Any]]:
     """Read provider-owned literal class metadata without importing providers."""
+    _load_provider_metadata()
     global _PROVIDER_CLASS_LITERAL_FIELDS_BY_NAME_CACHE
     if _PROVIDER_CLASS_LITERAL_FIELDS_BY_NAME_CACHE is not None:
         return _PROVIDER_CLASS_LITERAL_FIELDS_BY_NAME_CACHE
@@ -293,6 +306,7 @@ def _provider_class_literal_fields_by_name() -> dict[str, dict[str, Any]]:
 
 
 def _provider_names_by_installer_bin() -> dict[str, str]:
+    _load_provider_metadata()
     global _PROVIDER_NAMES_BY_INSTALLER_BIN_CACHE
     if _PROVIDER_NAMES_BY_INSTALLER_BIN_CACHE is None:
         _PROVIDER_NAMES_BY_INSTALLER_BIN_CACHE = {
@@ -461,6 +475,7 @@ def __getattr__(name: str) -> Any:
 
 
 def _all_public_export_names() -> tuple[str, ...]:
+    _load_provider_metadata()
     global _ALL_PUBLIC_EXPORT_NAMES_CACHE
     if _ALL_PUBLIC_EXPORT_NAMES_CACHE is not None:
         return _ALL_PUBLIC_EXPORT_NAMES_CACHE

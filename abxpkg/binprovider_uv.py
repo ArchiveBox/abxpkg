@@ -8,13 +8,10 @@ import subprocess
 import sys
 from collections.abc import Mapping
 from datetime import UTC
-from importlib.metadata import distributions
 from pathlib import Path
-from typing import ClassVar, Self
+from typing import TYPE_CHECKING, ClassVar, Self
 
 from .config import user_cache_path
-from packaging.requirements import InvalidRequirement, Requirement
-from packaging.utils import canonicalize_name
 from pydantic import Field, computed_field, model_validator
 
 from .base_types import _HOST_BIN_PATH_ADAPTER
@@ -28,7 +25,6 @@ from .base_types import (
     abxpkg_install_root_default,
     bin_abspath,
 )
-from .binary import Binary
 from .binprovider import (
     BinProvider,
     EnvProvider,
@@ -39,6 +35,9 @@ from .binprovider import (
 from .config import load_derived_cache
 from .logging import format_command, format_subprocess_output, get_logger
 from .semver import SemVer
+
+if TYPE_CHECKING:
+    from packaging.requirements import Requirement
 
 USER_CACHE_PATH = user_cache_path("uv", "abxpkg")
 logger = get_logger(__name__)
@@ -231,6 +230,7 @@ class UvProvider(BinProvider):
         return None
 
     def _install_installer_binary(self, no_cache: bool = False):
+        from .binary import Binary
         from .binprovider_pip import PipProvider
 
         pip_root = self._installer_provider_root()
@@ -745,7 +745,9 @@ class UvProvider(BinProvider):
         self,
         bin_name: BinName,
         venv_root: Path | None = None,
-    ) -> list[Requirement]:
+    ) -> list["Requirement"]:
+        from packaging.requirements import InvalidRequirement, Requirement
+
         environment = {}
         if venv_root is not None and (venv_root / "pyvenv.cfg").is_file():
             for line in (venv_root / "pyvenv.cfg").read_text().splitlines():
@@ -785,6 +787,8 @@ class UvProvider(BinProvider):
                 None,
             )
             if owning_venv is not None:
+                from importlib.metadata import distributions
+
                 # Managed uv environments use this runtime's interpreter.
                 # A matching CLI version does not prove its pinned libraries
                 # were upgraded when a plugin changed only install_args.
@@ -815,6 +819,8 @@ class UvProvider(BinProvider):
         cache_info = super().get_cache_info(bin_name, abspath)
         if cache_info is None or self.install_root is None:
             return cache_info
+
+        from packaging.utils import canonicalize_name
 
         package_name = self.get_package_names(str(bin_name))[0]
         venv_roots = self._managed_venv_roots(str(bin_name))
@@ -878,11 +884,16 @@ class UvProvider(BinProvider):
             else:
                 venv_roots = self._managed_venv_roots(package_name)
             for venv_root in venv_roots:
+                location = self._runtime_site_packages(venv_root)
+                if not location.is_dir():
+                    continue
+                from importlib.metadata import distributions
+
                 # Installed metadata is readable without invoking uv, whose
                 # interpreter discovery writes to its download/build cache.
                 for distribution in distributions(
                     name=package_name,
-                    path=[str(self._runtime_site_packages(venv_root))],
+                    path=[str(location)],
                 ):
                     version = SemVer.parse(distribution.version)
                     if version:
@@ -1260,6 +1271,13 @@ class UvProvider(BinProvider):
 
             for venv_root in self._managed_venv_roots(str(bin_name)):
                 location = self._runtime_site_packages(venv_root)
+                # Fresh provider roots have no installed metadata. Avoid
+                # loading its readers (and scanning nonexistent directories)
+                # until there is an actual environment to inspect.
+                if not location.is_dir():
+                    continue
+                from importlib.metadata import distributions
+
                 if (
                     next(
                         iter(distributions(name=tool_name, path=[str(location)])),

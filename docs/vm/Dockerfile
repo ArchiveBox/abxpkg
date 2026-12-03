@@ -37,7 +37,7 @@ RUN sudo -u user env HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_ANALYTICS=1 /home/lin
 
 # Package-manager layers do not depend on abxpkg source. Keep them ahead of
 # COPY so ordinary code changes do not reinstall npm tools or clone Homebrew.
-COPY pyproject.toml README.md LICENSE /opt/abxpkg/
+COPY pyproject.toml hatch_build.py README.md LICENSE /opt/abxpkg/
 COPY abxpkg /opt/abxpkg/abxpkg
 RUN uv venv /opt/venv && uv pip install --python /opt/venv/bin/python '/opt/abxpkg[all]' pip \
     && rm -rf /root/.cache /opt/abxpkg

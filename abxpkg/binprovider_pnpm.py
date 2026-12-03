@@ -9,7 +9,7 @@ import sys
 import tempfile
 from collections.abc import Mapping
 from pathlib import Path
-from typing import ClassVar, Self, cast
+from typing import ClassVar, Self
 
 from .config import user_cache_path
 from pydantic import Field, computed_field, model_validator
@@ -358,30 +358,24 @@ class PnpmProvider(BinProvider):
         if str(bin_name) == "node":
             provider_names = ("env", "node", "brew", "apt")
             min_version = SemVer.parse("22.12.0")
-            overrides = cast(
-                BinaryOverrides,
-                {
-                    "apt": {
-                        "install_args": ["nodejs"],
-                    },
-                    "brew": {
-                        "install_args": ["node"],
-                    },
+            overrides = {
+                "apt": {
+                    "install_args": ["nodejs"],
                 },
-            )
+                "brew": {
+                    "install_args": ["node"],
+                },
+            }
         elif str(bin_name) == "npm":
             provider_names = ("env", "node", "brew", "apt")
-            overrides = cast(
-                BinaryOverrides,
-                {
-                    "apt": {
-                        "install_args": ["npm"],
-                    },
-                    "brew": {
-                        "install_args": ["node"],
-                    },
+            overrides = {
+                "apt": {
+                    "install_args": ["npm"],
                 },
-            )
+                "brew": {
+                    "install_args": ["node"],
+                },
+            }
         else:
             provider_names = ("env",)
 

@@ -11,7 +11,6 @@ import sys
 import tomllib
 from contextlib import contextmanager
 from dataclasses import dataclass, fields, replace
-from importlib import metadata
 from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
@@ -213,6 +212,10 @@ def parse_script_metadata(
 
 
 def get_package_version() -> str:
+    # Distribution discovery is only needed for the version report; importing
+    # it for every install also loads email and archive readers before any work.
+    from importlib import metadata
+
     try:
         return metadata.version("abxpkg")
     except metadata.PackageNotFoundError:

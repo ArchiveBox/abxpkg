@@ -1952,8 +1952,6 @@ class BinProvider(BaseModel):
         install: bool = False,
     ) -> ShallowBinary:
         """Resolve installer provenance, bootstrapping only for explicit use."""
-        from . import Binary, DEFAULT_PROVIDER_NAMES, PROVIDER_CLASS_BY_NAME
-
         if not no_cache and self._INSTALLER_BINARY and self._INSTALLER_BINARY.is_valid:
             return self._INSTALLER_BINARY
 
@@ -1979,6 +1977,10 @@ class BinProvider(BaseModel):
                 if loaded and loaded.loaded_abspath:
                     self._INSTALLER_BINARY = loaded
                     return loaded
+
+        # Cache hits already contain validated provenance. Only a miss needs
+        # Binary and the provider registry to discover or bootstrap an installer.
+        from . import Binary, DEFAULT_PROVIDER_NAMES, PROVIDER_CLASS_BY_NAME
 
         raw_provider_names = os.environ.get("ABXPKG_BINPROVIDERS")
         selected_provider_names = (
@@ -2184,12 +2186,13 @@ class BinProvider(BaseModel):
                 cache_must_reset = True
 
             if handler_overrides:
+                merged_handlers = {
+                    **updated_binprovider.overrides.get(binname, {}),
+                    **handler_overrides,
+                }
                 updated_binprovider.overrides[binname] = cast(
                     HandlerDict,
-                    {
-                        **updated_binprovider.overrides.get(binname, {}),
-                        **handler_overrides,
-                    },
+                    merged_handlers,
                 )
                 cache_must_reset = True
 
@@ -5456,29 +5459,25 @@ ActionFuncWithNoArgs = Callable[[], ActionFuncReturnValue]
 DocsUrlFuncWithNoArgs = Callable[[], DocsUrlFuncReturnValue]
 SearchFuncWithNoArgs = Callable[[], SearchFuncReturnValue]
 
+# Callable's runtime validator accepts handlers with or without arguments.
+# A second runtime-checkable __call__ protocol branch repeats schema building
+# for every provider and adds no callable-signature validation. Keep the public
+# Protocol types above for users' static annotations, and validate calls once.
 # These return types already include str, so a separate SelfMethodName branch
 # only repeats schema construction and string validation. Method references
 # are still resolved by _get_handler_for_action; search alone requires the
 # restricted string type because it does not accept literal string results.
-AbspathHandlerValue = (
-    AbspathFuncWithNoArgs | AbspathFuncWithArgs | AbspathFuncReturnValue
-)
-VersionHandlerValue = (
-    VersionFuncWithNoArgs | VersionFuncWithArgs | VersionFuncReturnValue
-)
+AbspathHandlerValue = Callable[..., AbspathFuncReturnValue] | AbspathFuncReturnValue
+VersionHandlerValue = Callable[..., VersionFuncReturnValue] | VersionFuncReturnValue
 InstallArgsHandlerValue = (
-    InstallArgsFuncWithNoArgs | InstallArgsFuncWithArgs | InstallArgsFuncReturnValue
+    Callable[..., InstallArgsFuncReturnValue] | InstallArgsFuncReturnValue
 )
 PackagesHandlerValue = InstallArgsHandlerValue
-InstallHandlerValue = (
-    InstallFuncWithNoArgs | InstallFuncWithArgs | InstallFuncReturnValue
-)
-ActionHandlerValue = ActionFuncWithNoArgs | ActionFuncWithArgs | ActionFuncReturnValue
-DocsUrlHandlerValue = (
-    DocsUrlFuncWithNoArgs | DocsUrlFuncWithArgs | DocsUrlFuncReturnValue
-)
+InstallHandlerValue = Callable[..., InstallFuncReturnValue] | InstallFuncReturnValue
+ActionHandlerValue = Callable[..., ActionFuncReturnValue] | ActionFuncReturnValue
+DocsUrlHandlerValue = Callable[..., DocsUrlFuncReturnValue] | DocsUrlFuncReturnValue
 SearchHandlerValue = (
-    SelfMethodName | SearchFuncWithNoArgs | SearchFuncWithArgs | SearchFuncReturnValue
+    SelfMethodName | Callable[..., SearchFuncReturnValue] | SearchFuncReturnValue
 )
 
 HandlerType = Literal[

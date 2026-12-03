@@ -116,7 +116,10 @@ class AptProvider(BinProvider):
             or self._INSTALLER_BINARY is None
             or self._INSTALLER_BINARY.loaded_abspath is None
         ):
-            dpkg_binary = EnvProvider().load("dpkg")
+            # dpkg delegates its read-only -L action to dpkg-query. Resolve the
+            # query tool directly, sharing its existing validated Env cache with
+            # version/ownership lookups instead of probing two executables.
+            dpkg_query = EnvProvider().load("dpkg-query")
             apt_binary = None
             try:
                 # PATH discovery is a read, so it must not install apt or
@@ -132,7 +135,7 @@ class AptProvider(BinProvider):
                 if apt_binary and apt_binary.loaded_abspath
                 else None
             )
-            if not dpkg_binary or not dpkg_binary.loaded_abspath or not apt_abspath:
+            if not dpkg_query or not dpkg_query.loaded_abspath or not apt_abspath:
                 self.PATH = ""
             else:
                 # Package metadata is public. Execute its resolved reader as
@@ -143,7 +146,7 @@ class AptProvider(BinProvider):
                 )
                 PATH = self.PATH
                 dpkg_install_dirs = (
-                    dpkg_binary.exec(
+                    dpkg_query.exec(
                         cmd=["-L", "bash"],
                         quiet=True,
                     )
