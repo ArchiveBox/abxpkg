@@ -1,0 +1,21 @@
+docs/vm/package-lock.json
+  s_a41e5666b2cb9e::t_32c2465f4af9ae 10,29-31
+docs/vm/package.json
+  s_a41e5666b2cb9e::t_b0b8ce6079bcba 10
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "0a57ff502201e2ceafd8ee85bfccd45a1aa8ac16",
+  "prompts": {},
+  "sessions": {
+    "s_a41e5666b2cb9e": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a22c04-5939-7053-ab90-939dc07308de",
+        "model": "gpt-6-astra"
+      },
+      "human_author": "Nick Sweeting <git@sweeting.me>"
+    }
+  }
+}
