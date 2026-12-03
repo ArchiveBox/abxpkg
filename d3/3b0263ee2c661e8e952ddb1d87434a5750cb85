@@ -1,0 +1,21 @@
+abxpkg/binprovider_puppeteer.py
+  s_e992494a266dfb::t_913e3254974f28 766-770
+tests/test_puppeteer_cache_failure.py
+  s_e992494a266dfb::t_913e3254974f28 99-107
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "d33b0263ee2c661e8e952ddb1d87434a5750cb85",
+  "prompts": {},
+  "sessions": {
+    "s_e992494a266dfb": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a21b00-614e-76e3-8c96-eb0b6a9dc69d",
+        "model": "gpt-6-astra"
+      },
+      "human_author": "Nick Sweeting <git@sweeting.me>"
+    }
+  }
+}
