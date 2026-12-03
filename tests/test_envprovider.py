@@ -28,6 +28,53 @@ from abxpkg.exceptions import BinaryUninstallError
 
 
 class TestEnvProvider:
+    def test_host_discovery_does_not_resolve_each_unrelated_provider_root(
+        self,
+        tmp_path,
+    ):
+        # Use real Git and the filesystem, including a library reached
+        # through a symlink. Ordinary sibling directories need no separate
+        # realpath traversal; symlinked provider roots still own their targets.
+        library = tmp_path / "library"
+        library.mkdir()
+        linked_library = tmp_path / "linked-library"
+        linked_library.symlink_to(library, target_is_directory=True)
+        for index in range(24):
+            (library / f"provider{index}").mkdir()
+        git = shutil.which("git")
+        assert git is not None
+        provider = EnvProvider(
+            install_root=linked_library / "env",
+            PATH=str(Path(git).parent),
+        )
+        profile = cProfile.Profile()
+        profile.enable()
+        loaded = provider.load("git", no_cache=True)
+        profile.disable()
+        assert loaded is not None and loaded.is_valid
+        assert loaded.exec(cmd=("--version",)).returncode == 0
+        ownership = next(
+            call
+            for call in profile.getstats()
+            if getattr(call.code, "co_name", None) == "_is_managed_by_other_provider"
+        )
+        resolve_calls = sum(
+            call.callcount
+            for call in ownership.calls or []
+            if getattr(call.code, "co_name", None) == "resolve"
+        )
+        assert resolve_calls <= 2 * ownership.callcount
+
+        (library / "uv").symlink_to(
+            Path(git).resolve().parent,
+            target_is_directory=True,
+        )
+        fresh_provider = EnvProvider(
+            install_root=linked_library / "other-env",
+            PATH=str(Path(git).parent),
+        )
+        assert fresh_provider.load("git", no_cache=True) is None
+
     def test_cold_host_load_reuses_projected_version_validation(self, tmp_path):
         # Observe real Git probes in a fresh process. Both launcher paths need
         # validation, but load() must reuse the projected path's validated cache.

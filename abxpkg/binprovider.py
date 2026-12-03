@@ -4867,14 +4867,22 @@ class EnvProvider(BinProvider):
             return False
 
         resolved_abspath = absolute_abspath.resolve(strict=False)
-        for provider_root in lib_dir.iterdir():
-            if not provider_root.is_dir() or provider_root == self.install_root:
-                continue
-            try:
-                resolved_abspath.relative_to(provider_root.resolve(strict=False))
-            except ValueError:
-                continue
-            return True
+        resolved_lib_dir = lib_dir.resolve(strict=False)
+        # All ordinary siblings share the same resolved parent. Resolving each
+        # full path repeats the same lstat traversal for every provider and
+        # every executable candidate. scandir also reuses directory-entry type
+        # information, while symlinked roots still resolve to their real owner.
+        with os.scandir(lib_dir) as entries:
+            for entry in entries:
+                if not entry.is_dir() or Path(entry.path) == self.install_root:
+                    continue
+                provider_root = (
+                    Path(entry.path).resolve(strict=False)
+                    if entry.is_symlink()
+                    else resolved_lib_dir / entry.name
+                )
+                if resolved_abspath.is_relative_to(provider_root):
+                    return True
 
         return False
 
