@@ -96,8 +96,15 @@ def test_interrupted_download_preserves_installed_browser(
                             installer = int(pid)
                     continue
                 created = set(cache.iterdir()) - previous
-                ready = (any(p.suffix == '.zip' for p in created) if phase == 'download'
-                         else any(p.is_dir() for p in created))
+                # Current Puppeteer keeps the zip and extracted directory
+                # inside .install-tmp-* until the completed build is published.
+                # Observe the requested phase, not just staging-dir creation.
+                ready = (any(p.suffix == '.zip' or
+                             (p.is_dir() and any(p.glob('*.zip')))
+                             for p in created) if phase == 'download'
+                         else any((p / 'extracted').is_dir()
+                                  if p.name.startswith('.install-tmp-')
+                                  else p.is_dir() for p in created))
                 if ready:
                     # Freeze the actual installer while its real download is
                     # incomplete, so a fast connection cannot finish extraction

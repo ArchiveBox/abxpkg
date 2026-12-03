@@ -763,6 +763,11 @@ class PuppeteerProvider(BinProvider):
                     for entry in created:
                         if entry.is_file() and entry.suffix == ".zip":
                             entry.unlink()
+                        elif entry.is_dir() and entry.name.startswith(".install-tmp-"):
+                            # Puppeteer stages downloads and extraction here
+                            # before renaming the completed build into place.
+                            # A killed installer cannot run its own finally block.
+                            shutil.rmtree(entry)
                         elif entry in incomplete and entry.is_dir():
                             shutil.rmtree(entry)
                 except Exception as error:
