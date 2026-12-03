@@ -262,6 +262,11 @@ class TestPnpmProvider:
                 "sh",
                 "-lc",
                 (
+                    # Official Node 26 requires libatomic even when installed
+                    # without root. Supply the OS library, but no host Node/npm.
+                    "apt-get update -qq && "
+                    "apt-get install -y -qq --no-install-recommends libatomic1 && "
+                    "! command -v node && ! command -v npm && "
                     "uv run --no-cache --project /src -- "
                     "abxpkg --lib /tmp/abxlib --binproviders=pnpm --no-cache "
                     "install zx && "
