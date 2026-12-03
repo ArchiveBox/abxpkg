@@ -176,7 +176,14 @@ class GemProvider(BinProvider):
         assert install_root is not None
         assert bin_dir is not None
         gem_home = str(install_root)
-        gem_use_paths_line = f'Gem.use_paths("{gem_home}", ["{gem_home}"])'
+        previous_gem_use_paths_line = f'Gem.use_paths("{gem_home}", ["{gem_home}"])'
+        # Ruby can preload bundled gems (for example did_you_mean) before the
+        # launcher runs. Hiding their specifications makes RubyGems unable to
+        # resolve already-active dependencies when it activates the managed CLI.
+        gem_use_paths_line = (
+            f'Gem.use_paths("{gem_home}", '
+            f'["{gem_home}", *Gem.loaded_specs.values.map(&:base_dir)].uniq)'
+        )
 
         for wrapper_path in bin_dir.iterdir():
             if not wrapper_path.is_file():
@@ -189,7 +196,13 @@ class GemProvider(BinProvider):
             ):
                 continue
 
-            if "require 'rubygems'" in wrapper_text:
+            if previous_gem_use_paths_line in wrapper_text:
+                wrapper_text = wrapper_text.replace(
+                    previous_gem_use_paths_line,
+                    gem_use_paths_line,
+                    1,
+                )
+            elif "require 'rubygems'" in wrapper_text:
                 wrapper_text = wrapper_text.replace(
                     "require 'rubygems'",
                     f"require 'rubygems'\n{gem_use_paths_line}",
