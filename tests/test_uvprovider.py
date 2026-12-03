@@ -448,6 +448,9 @@ class TestUvProvider:
             cowsay = provider.install("cowsay")
             pyfiglet = provider.install("pyfiglet")
 
+            # Each package owns its interpreter; creating a third, unused
+            # shared environment adds another uv process to the cold install.
+            assert not (install_root / "venv").exists()
             assert cowsay is not None
             assert pyfiglet is not None
             assert cowsay.loaded_abspath is not None

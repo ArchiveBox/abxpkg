@@ -1,4 +1,5 @@
 import logging
+import json
 import os
 import shlex
 import subprocess
@@ -14,6 +15,33 @@ from abxpkg.logging import format_subprocess_output
 
 
 class TestAptProviderConfig:
+    def test_package_discovery_does_not_invoke_sudo(self, tmp_path, test_machine):
+        test_machine.require_tool("apt-get")
+        # Audit real subprocess launches in a fresh process. Metadata queries
+        # must work as the caller even though Apt installations require root.
+        code = """
+import json, os, sys
+commands = []
+sys.addaudithook(lambda event, args: commands.append(os.fsdecode(args[0])) if event == 'subprocess.Popen' else None)
+from abxpkg import AptProvider
+provider = AptProvider()
+provider.setup_PATH()
+assert provider.get_abspath('abxpkg-missing-test-binary') is None
+print(json.dumps({'PATH': provider.PATH, 'commands': commands}))
+"""
+        proc = subprocess.run(
+            [sys.executable, "-c", code],
+            env={**os.environ, "ABXPKG_LIB_DIR": str(tmp_path / "lib")},
+            capture_output=True,
+            text=True,
+        )
+        assert proc.returncode == 0, proc.stderr
+        result = json.loads(proc.stdout)
+        commands = {Path(command).name for command in result["commands"]}
+        assert {"dpkg", "dpkg-query"} <= commands
+        assert "sudo" not in commands
+        assert any(Path(path).name == "bin" for path in result["PATH"].split(":"))
+
     @pytest.mark.root_required
     @pytest.mark.skipif(sys.platform != "linux", reason="Linux privilege-drop coverage")
     def test_apt_lock_can_be_reused_after_root_drops_privileges(self):

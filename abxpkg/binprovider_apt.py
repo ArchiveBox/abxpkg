@@ -127,37 +127,25 @@ class AptProvider(BinProvider):
                 )
             except Exception:
                 apt_binary = None
-            dpkg_abspath = (
-                dpkg_binary.loaded_abspath
-                if dpkg_binary and dpkg_binary.loaded_abspath
-                else None
-            )
             apt_abspath = (
                 apt_binary.loaded_abspath
                 if apt_binary and apt_binary.loaded_abspath
                 else None
             )
-            if not dpkg_abspath or not apt_abspath:
+            if not dpkg_binary or not dpkg_binary.loaded_abspath or not apt_abspath:
                 self.PATH = ""
             else:
-                # Seed self.PATH with apt-get's bin_dir before calling
-                # self.exec(dpkg -L bash). self.exec's build_exec_env
-                # re-enters self.setup_PATH; without a non-empty PATH,
-                # the ``not self.PATH`` guard at the top of this method
-                # would fire on every recursive entry and infinitely
-                # loop. The bin_dir is correct as a baseline value —
-                # the dpkg-discovered runtime bin dirs get prepended
-                # onto it just below.
+                # Package metadata is public. Execute its resolved reader as
+                # the caller instead of Apt's installation UID: self.exec()
+                # would bootstrap/probe sudo and retry failed read queries.
                 self.PATH = _PATH_STR_ADAPTER.validate_python(
                     str(apt_abspath.parent),
                 )
                 PATH = self.PATH
                 dpkg_install_dirs = (
-                    self.exec(
-                        bin_name=dpkg_abspath,
+                    dpkg_binary.exec(
                         cmd=["-L", "bash"],
                         quiet=True,
-                        should_log_command=False,
                     )
                     .stdout.strip()
                     .split("\n")
@@ -384,8 +372,7 @@ class AptProvider(BinProvider):
 
         owning_package = None
         for path_candidate in dict.fromkeys(path_candidates):
-            proc = self.exec(
-                bin_name=dpkg_query.loaded_abspath,
+            proc = dpkg_query.exec(
                 cmd=["--search", str(path_candidate)],
                 quiet=True,
                 timeout=timeout,
@@ -399,8 +386,7 @@ class AptProvider(BinProvider):
         if not separator or not package_name:
             return None
 
-        package_version = self.exec(
-            bin_name=dpkg_query.loaded_abspath,
+        package_version = dpkg_query.exec(
             cmd=["--show", "--showformat=${Version}", package_name],
             quiet=True,
             timeout=timeout,
@@ -427,8 +413,9 @@ class AptProvider(BinProvider):
         if not dpkg_query or not dpkg_query.loaded_abspath:
             return None
 
-        proc = self.exec(
-            bin_name=dpkg_query.loaded_abspath,
+        # Discovery must not require installation privileges. Keep the
+        # resolved reader's runtime, without Apt's root/sudo execution path.
+        proc = dpkg_query.exec(
             cmd=["--search", f"*/{bin_name}"],
             quiet=True,
             timeout=self.version_timeout,

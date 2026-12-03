@@ -402,7 +402,17 @@ class UvProvider(BinProvider):
         if self.euid is None:
             self.euid = self._managed_install_euid()
         if self.install_root:
-            self._ensure_venv(no_cache=no_cache)
+            if (
+                self.install_root.name == "uv"
+                and self.install_root.parent.name != "packages"
+            ):
+                # The centralized uv root installs into per-package venvs in
+                # _managed_package_root(). A shared venv here is never used by
+                # those installs, but starts another interpreter/tool process.
+                self.install_root.mkdir(parents=True, exist_ok=True)
+                self._ensure_managed_root_access(self.install_root)
+            else:
+                self._ensure_venv(no_cache=no_cache)
         else:
             self.tool_dir.mkdir(parents=True, exist_ok=True)
             if self.bin_dir:
