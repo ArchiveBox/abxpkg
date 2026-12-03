@@ -64,7 +64,7 @@ function boot() {
   eta.textContent = '';
   let transfer = { loaded: 0, total: 0, elapsed: 0 };
   let startupAt = 0;
-  let updatedAt = performance.now();
+  const samples = [{ at: performance.now(), loaded: 0 }];
   progressTimer = setInterval(() => {
     if (startupAt) {
       // Startup has no byte total. Show actual elapsed time instead of a
@@ -73,13 +73,18 @@ function boot() {
       eta.textContent = `${Math.floor((performance.now() - startupAt) / 1000)}s elapsed`;
       return;
     }
-    const elapsed = transfer.elapsed + (performance.now() - updatedAt) / 1000;
-    const rate = elapsed > 0 ? transfer.loaded / elapsed : 0;
+    const now = performance.now();
+    samples.push({ at: now, loaded: transfer.loaded });
+    // Include time without arriving bytes: a lifetime average can keep saying
+    // "1s" for minutes after a fast transfer stalls near completion.
+    while (samples.length > 1 && samples[1].at <= now - 3000) samples.shift();
+    const elapsed = (now - samples[0].at) / 1000;
+    const rate = elapsed > 0 ? (transfer.loaded - samples[0].loaded) / elapsed : 0;
     speed.textContent = `${(rate / 1048576).toFixed(1)} MB/s`;
     if (rate && transfer.total) {
       const seconds = Math.max(0, Math.ceil((transfer.total - transfer.loaded) / rate));
       eta.textContent = `ETA ${seconds < 60 ? `${seconds}s` : `${Math.ceil(seconds / 60)}m`}`;
-    }
+    } else eta.textContent = 'ETA —';
   }, 250);
   let liveOutput = false;
   // This is the exact PTY output captured with the snapshot, so the completed
@@ -102,10 +107,12 @@ function boot() {
     }
     if (data.type === 'progress') {
       transfer = data;
-      updatedAt = performance.now();
       if (data.total > 0) progress.value = Math.min(1, data.loaded / data.total);
-      if ((data.downloaded || data.loaded >= data.total) && data.total > 0 && !startupAt) {
-        startupAt = performance.now();
+      if ((data.downloaded || data.loaded >= data.total) && data.total > 0) {
+        if (!startupAt) startupAt = performance.now();
+        // Download completion is not VM readiness; startup has no measurable
+        // total, so keep the bar indeterminate until the shell is attached.
+        progress.removeAttribute('value');
       }
     }
     if (data.type === 'ready') { ready = true; terminal.options.disableStdin = false; showStatus('Linux · arm64'); }

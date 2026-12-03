@@ -47,14 +47,20 @@ self.onmessage = async ({ data }) => {
       (async () => {
         const response = await fetch(new URL('./abxpkg-__IMAGE_SHA256__.snap.gz', import.meta.url));
         if (!response.ok) throw new Error(`Snapshot download failed (HTTP ${response.status})`);
-        const progress = new TransformStream({ transform(chunk, controller) {
-          loaded += chunk.byteLength;
-          report();
-          controller.enqueue(chunk);
-        } });
+        const progress = new TransformStream({
+          transform(chunk, controller) {
+            loaded += chunk.byteLength;
+            report();
+            controller.enqueue(chunk);
+          },
+          // The last chunk can fall inside the reporting throttle. Flush its
+          // byte count before decompression/compilation finishes, otherwise
+          // the UI keeps predicting download time during CPU-only startup.
+          flush() { report(true); },
+        });
         return new Response(response.body.pipeThrough(progress).pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
       })(),
-      loadKernelModule(new URL('./unkernel/unkernel.wasm', import.meta.url), { onProgress(p) { kernelLoaded = p.loaded; report(); } }),
+      loadKernelModule(new URL('./unkernel/unkernel.wasm', import.meta.url), { onProgress(p) { kernelLoaded = p.loaded; report(p.done); } }),
       base.read(0, 4096),
     ]);
     self.postMessage({ type: 'progress', loaded: total, total, elapsed: (performance.now() - started) / 1000, downloaded: true });
