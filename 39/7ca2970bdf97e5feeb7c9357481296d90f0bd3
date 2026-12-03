@@ -1,0 +1,27 @@
+.github/workflows/deploy-pages.yml
+  s_e992494a266dfb::t_1cde2aafd9e1f2 64
+.github/workflows/tests.yml
+  s_e992494a266dfb::t_66dad7e2b97eaa 168
+abxpkg/binprovider_node.py
+  s_e992494a266dfb::t_97e138bf816f5a 33,46,50,54,58
+tests/test_nodeprovider.py
+  s_e992494a266dfb::t_d7aebce3a0e107 57,69
+tests/test_pnpmprovider.py
+  s_e992494a266dfb::t_fa0e950d83e978 487-488
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "397ca2970bdf97e5feeb7c9357481296d90f0bd3",
+  "prompts": {},
+  "sessions": {
+    "s_e992494a266dfb": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a21b00-614e-76e3-8c96-eb0b6a9dc69d",
+        "model": "gpt-6-astra"
+      },
+      "human_author": "Nick Sweeting <git@sweeting.me>"
+    }
+  }
+}
