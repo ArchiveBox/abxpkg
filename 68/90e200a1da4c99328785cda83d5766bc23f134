@@ -1,0 +1,27 @@
+.github/workflows/deploy-pages.yml
+  s_1cccbdc93e7585::t_8ef080d1b89c84 34-37,158-161
+.github/workflows/docs.yml
+  s_1cccbdc93e7585::t_c3a2edd5093de7 26-29,44-47,91-94
+.github/workflows/release-candidate.yml
+  s_1cccbdc93e7585::t_fb55905c6fbb1d 20-23
+.github/workflows/release.yml
+  s_1cccbdc93e7585::t_c8e334ce09cb35 34-37,96-99
+.github/workflows/tests.yml
+  s_1cccbdc93e7585::t_2b4a0dc8d19815 36-39,74-77,138-141,228-231,278-281
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "6890e200a1da4c99328785cda83d5766bc23f134",
+  "prompts": {},
+  "sessions": {
+    "s_1cccbdc93e7585": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a22c67-b0ab-77c1-addc-8c01d1cdde40",
+        "model": "gpt-6-astra"
+      },
+      "human_author": "Nick Sweeting <git@sweeting.me>"
+    }
+  }
+}
