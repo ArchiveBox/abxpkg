@@ -55,7 +55,7 @@ class MatrixTests(unittest.TestCase):
                     self.assertEqual(len(paths), len(expected))
                     self.assertEqual(
                         {entry["os"] for entry in matrix},
-                        {"ubuntu-24.04" if platform == "linux" else "macOS-15"},
+                        {"ubuntu-26.04" if platform == "linux" else "macOS-15"},
                     )
                     self.assertEqual(
                         {entry["python_version"] for entry in matrix},

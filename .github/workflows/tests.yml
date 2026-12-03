@@ -29,7 +29,7 @@ concurrency:
 jobs:
   precheck:
     if: github.event_name != 'schedule' && inputs.platform != 'macos'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 20
 
     steps:
@@ -57,11 +57,11 @@ jobs:
 
 
   discover-tests:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 20
     outputs:
       tests: ${{ steps.set-matrix.outputs.tests }}
-      runner: ${{ steps.runner.outputs.use-runner || '["ubuntu-24.04"]' }}
+      runner: ${{ steps.runner.outputs.use-runner || '["ubuntu-26.04"]' }}
       run_tests: ${{ steps.gate.outputs.run_tests }}
       platform: ${{ steps.gate.outputs.platform }}
       scheduled_key: ${{ steps.changes.outputs.key }}
@@ -162,6 +162,11 @@ jobs:
         version: "0.13.5"
         enable-cache: false
 
+    - name: Set up Node.js
+      uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+      with:
+        node-version: '26'
+
     - name: Set up Go for CLI installer coverage
       if: matrix.test.name == 'cli'
       uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
@@ -208,7 +213,7 @@ jobs:
   package:
     # Build concurrently; release.yml still requires this entire workflow green.
     if: github.event_name != 'schedule' && inputs.platform != 'macos'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 20
 
     steps:
@@ -256,6 +261,6 @@ jobs:
     name: 'Scheduled inputs: ${{ needs.discover-tests.outputs.scheduled_key }}'
     needs: [discover-tests, tests]
     if: needs.discover-tests.outputs.run_tests == 'true' && needs.discover-tests.outputs.platform == 'macos'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     steps:
       - run: echo 'Scheduled macOS coverage completed successfully.'

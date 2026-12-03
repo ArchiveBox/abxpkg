@@ -9,7 +9,7 @@ from pathlib import Path
 PRIVILEGED_MARKER = re.compile(r"@pytest\.mark\.(root_required|docker_required)")
 SUPPORTED_TARGETS = (
     {
-        "os": "ubuntu-24.04",
+        "os": "ubuntu-26.04",
         "os_name": "linux",
         "python_version": "3.12",
     },
@@ -19,7 +19,7 @@ SUPPORTED_TARGETS = (
         "python_version": "3.12",
     },
     {
-        "os": "ubuntu-24.04",
+        "os": "ubuntu-26.04",
         "os_name": "linux",
         "python_version": "3.13",
     },
@@ -29,7 +29,7 @@ SUPPORTED_TARGETS = (
         "python_version": "3.13",
     },
     {
-        "os": "ubuntu-24.04",
+        "os": "ubuntu-26.04",
         "os_name": "linux",
         "python_version": "3.14",
     },
@@ -77,7 +77,7 @@ def build_matrix(test_paths: list[Path]) -> list[dict[str, object]]:
         if platform == "macos" and target["os_name"] != "macOS":
             continue
         if platform == "linux":
-            target = {**target, "os": "ubuntu-24.04", "os_name": "linux"}
+            target = {**target, "os": "ubuntu-26.04", "os_name": "linux"}
         expected_paths.append(str(test_path))
         matrix.append(
             {
@@ -105,7 +105,7 @@ def build_matrix(test_paths: list[Path]) -> list[dict[str, object]]:
     }
     expected_targets = {
         (
-            "ubuntu-24.04" if platform == "linux" else "macOS-15",
+            "ubuntu-26.04" if platform == "linux" else "macOS-15",
             target["python_version"],
         )
         for target in SUPPORTED_TARGETS
