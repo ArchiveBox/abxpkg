@@ -1,0 +1,19 @@
+docs/vm/worker.js
+  s_e992494a266dfb::t_dbeee1d2d0e433 50-60,63
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "881057381e5eb467823daf121c4e7890f0b28cc0",
+  "prompts": {},
+  "sessions": {
+    "s_e992494a266dfb": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a21b00-614e-76e3-8c96-eb0b6a9dc69d",
+        "model": "gpt-6-astra"
+      },
+      "human_author": "Nick Sweeting <git@sweeting.me>"
+    }
+  }
+}
