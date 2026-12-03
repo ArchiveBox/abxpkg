@@ -30,7 +30,7 @@ from .binprovider import BinProvider, log_method_call, remap_kwargs
 from .semver import SemVer
 
 
-NODE_VERSION = "24.22.2"
+NODE_VERSION = "26.14.0"
 NODE_BINARIES = frozenset({"node", "npm", "npx", "corepack"})
 
 
@@ -43,19 +43,19 @@ class NodeArtifact(NamedTuple):
 NODE_ARTIFACTS: dict[tuple[str, str], tuple[str, str]] = {
     ("linux", "x86_64"): (
         f"node-v{NODE_VERSION}-linux-x64.tar.xz",
-        "48cc0e21e048790e54c0cf5749c2725005313d652651c40b7a21feb9697aaf75",
+        "9d71dc178e15eb59247e7acfc863b1ad501d0c8feffbec81ff775d43cfb0e8f1",
     ),
     ("linux", "arm64"): (
         f"node-v{NODE_VERSION}-linux-arm64.tar.xz",
-        "eb187837a2230d4047161ac0be008584e16b46f726e9c9490ee35dc6b17d9ba8",
+        "99064162db575e6a4cf77a6c34ea278b41d535808078766ec6ebd833915e872b",
     ),
     ("darwin", "x86_64"): (
         f"node-v{NODE_VERSION}-darwin-x64.tar.gz",
-        "d5e336d588c45be0c37dbd52cc29895593009ca4997a77a1fd02815131ed0e52",
+        "beb83702da2b17cef03a9b714ece776ccdc4cc424c21d6403e4f5d12d9a74ce8",
     ),
     ("darwin", "arm64"): (
         f"node-v{NODE_VERSION}-darwin-arm64.tar.gz",
-        "aa9549349e47dffaa42dcf95d6e06ade8c4bdafc980979883b88767670df385a",
+        "1c65aaa7d4f1a86e3448f09c536ea45f6e23e2ef472390eee080e9a8deb9a1fe",
     ),
 }
 
