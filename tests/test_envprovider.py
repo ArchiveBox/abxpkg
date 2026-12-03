@@ -28,6 +28,35 @@ from abxpkg.exceptions import BinaryUninstallError
 
 
 class TestEnvProvider:
+    def test_cold_host_load_reuses_projected_version_validation(self, tmp_path):
+        # Observe real Git probes in a fresh process. Both launcher paths need
+        # validation, but load() must reuse the projected path's validated cache.
+        code = """
+import json, os, sys
+commands = []
+sys.addaudithook(lambda event, args: commands.append(args[1]) if event == 'subprocess.Popen' else None)
+from abxpkg import EnvProvider
+provider = EnvProvider()
+loaded = provider.load('git')
+assert loaded is not None and loaded.is_valid
+first = len(commands)
+again = provider.load('git')
+assert again is not None and again.loaded_abspath == loaded.loaded_abspath
+assert again.loaded_version == loaded.loaded_version
+print(json.dumps({'first': first, 'commands': commands}))
+"""
+        proc = subprocess.run(
+            [sys.executable, "-c", code],
+            env={**os.environ, "ABXPKG_LIB_DIR": str(tmp_path / "lib")},
+            capture_output=True,
+            text=True,
+        )
+        assert proc.returncode == 0, proc.stderr
+        result = json.loads(proc.stdout)
+        assert result["first"] == 2, result
+        assert len(result["commands"]) == 2, result
+        assert all(cmd[1:] == ["--version"] for cmd in result["commands"])
+
     def test_new_provider_captures_current_ambient_path(self, tmp_path):
         git = shutil.which("git")
         assert git is not None

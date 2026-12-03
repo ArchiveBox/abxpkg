@@ -5099,19 +5099,30 @@ class EnvProvider(BinProvider):
                         if projected_path == link_path and link_path.is_symlink()
                         else None
                     )
-                    if (
-                        self._get_version_at_abspath(
-                            bin_name_str,
-                            projected_abspath,
-                            quiet=True,
-                        )
-                        is not None
-                    ):
-                        return projected_abspath
+                # Validate and cache the projected launcher through load()'s
+                # normal path. A version-only probe here made load() repeat the
+                # same subprocess immediately afterward. Keep external probes
+                # and custom handlers outside the mutation lock: they may
+                # resolve dependencies through another provider.
+                if (
+                    self._try_load_at_abspath(
+                        bin_name_str,
+                        projected_abspath,
+                        quiet=True,
+                        no_cache=no_cache,
+                    )
+                    is not None
+                ):
+                    return projected_abspath
+                with self.mutation_lock():
                     if (
                         projected_target is not None
                         and link_path.is_symlink()
                         and link_path.readlink() == projected_target
+                        # A concurrent installer may have claimed this link
+                        # while validation ran. Its owner record takes priority.
+                        and self._projection_cache_record(link_path, bin_name_str)
+                        is None
                     ):
                         link_path.unlink()
 
