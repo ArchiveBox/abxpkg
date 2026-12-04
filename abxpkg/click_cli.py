@@ -17,10 +17,6 @@ from typing import TYPE_CHECKING, Any, cast
 # renderer without constructing its unused per-option presentation metadata.
 import click
 from rich_click import RichGroup
-from rich.highlighter import ReprHighlighter
-from rich.logging import RichHandler
-from rich.text import Text
-from rich.theme import Theme
 
 from .config import default_abxpkg_lib_dir
 from .exceptions import ABXPkgError, BinProviderUnavailableError
@@ -550,6 +546,7 @@ def _console_for_stream(*, err: bool):
         return None
     from rich.console import Console
     from rich.highlighter import ReprHighlighter
+    from rich.theme import Theme
 
     return Console(
         file=stream,
@@ -568,6 +565,9 @@ def _console_for_stream(*, err: bool):
 def _echo(message: Any, *, err: bool = False) -> None:
     console = _console_for_stream(err=err)
     if console is not None:
+        from rich.highlighter import ReprHighlighter
+        from rich.text import Text
+
         if isinstance(message, str):
             console.print(ReprHighlighter()(Text.from_ansi(message)), highlight=False)
         else:
@@ -576,123 +576,147 @@ def _echo(message: Any, *, err: bool = False) -> None:
     click.echo(str(message), err=err)
 
 
-class _CliRichHandler(RichHandler):
-    _STDERR_PAYLOAD_PREFIX = "  \x1b[2;31m>\x1b[0m "
-    _STDOUT_PAYLOAD_PREFIX = "  > "
-
-    def render_message(
-        self,
-        record: py_logging.LogRecord,
-        message: str,
-    ) -> Text:
-        contains_ansi = "\x1b[" in message
-        lines = message.splitlines()
-        highlighter = (
-            getattr(record, "highlighter", None)
-            or self.highlighter
-            or getattr(self.console, "highlighter", None)
-        )
-        has_completed_process_payload = any(
-            line.lstrip(" ").startswith("> ")
-            or line.lstrip(" ").startswith(self._STDERR_PAYLOAD_PREFIX.strip())
-            for line in lines
-        )
-        if contains_ansi or has_completed_process_payload:
-            message_text = Text()
-            for idx, line in enumerate(lines):
-                indent = line[: len(line) - len(line.lstrip(" "))]
-                stripped = line[len(indent) :]
-                if stripped.startswith(self._STDERR_PAYLOAD_PREFIX.strip()):
-                    message_text.append(indent)
-                    message_text.append(">", style="red")
-                    message_text.append(
-                        " " + stripped[len(self._STDERR_PAYLOAD_PREFIX.strip()) :],
-                        style="grey42",
-                    )
-                elif stripped.startswith(self._STDOUT_PAYLOAD_PREFIX.strip()):
-                    message_text.append(indent + stripped, style="grey42")
-                elif "\x1b[" in line:
-                    line_text = Text.from_ansi(line)
-                    if highlighter:
-                        line_text = highlighter(line_text)
-                    plain = line_text.plain
-                    for match in re.finditer(
-                        r"(?<![\w.])([A-Za-z_][\w]*)\.([A-Za-z_][\w]*)(?=\()",
-                        plain,
-                    ):
-                        method_name = match.group(2)
-                        method_start = match.start(2)
-                        method_end = match.end(2)
-                        if "cache" in method_name:
-                            line_text.stylize("#4e4e4e", method_start, method_end)
-                        elif method_name in {
-                            "install",
-                            "update",
-                            "uninstall",
-                            "exec",
-                        }:
-                            line_text.stylize("#d78700", method_start, method_end)
-                        elif method_name == "load" or method_name.startswith("get_"):
-                            line_text.stylize("#2e8b57", method_start, method_end)
-                    message_text.append_text(line_text)
-                else:
-                    line_text = Text(line)
-                    if highlighter:
-                        line_text = highlighter(line_text)
-                    plain = line_text.plain
-                    for match in re.finditer(
-                        r"(?<![\w.])([A-Za-z_][\w]*)\.([A-Za-z_][\w]*)(?=\()",
-                        plain,
-                    ):
-                        method_name = match.group(2)
-                        method_start = match.start(2)
-                        method_end = match.end(2)
-                        if "cache" in method_name:
-                            line_text.stylize("#4e4e4e", method_start, method_end)
-                        elif method_name in {
-                            "install",
-                            "update",
-                            "uninstall",
-                            "exec",
-                        }:
-                            line_text.stylize("#d78700", method_start, method_end)
-                        elif method_name == "load" or method_name.startswith("get_"):
-                            line_text.stylize("#2e8b57", method_start, method_end)
-                    message_text.append_text(line_text)
-                if idx < len(lines) - 1:
-                    message_text.append("\n")
-        else:
-            message_text = Text.from_ansi(message)
-            if highlighter:
-                message_text = highlighter(message_text)
-            plain = message_text.plain
-            for match in re.finditer(
-                r"(?<![\w.])([A-Za-z_][\w]*)\.([A-Za-z_][\w]*)(?=\()",
-                plain,
-            ):
-                method_name = match.group(2)
-                method_start = match.start(2)
-                method_end = match.end(2)
-                if "cache" in method_name:
-                    message_text.stylize("#4e4e4e", method_start, method_end)
-                elif method_name in {"install", "update", "uninstall", "exec"}:
-                    message_text.stylize("#d78700", method_start, method_end)
-                elif method_name == "load" or method_name.startswith("get_"):
-                    message_text.stylize("#2e8b57", method_start, method_end)
-        if self.keywords is None:
-            self.keywords = self.KEYWORDS
-        if self.keywords:
-            message_text.highlight_words(self.keywords, "logging.keyword")
-        message_text.stylize("dim")
-        return message_text
-
-
 class _CliDuplicateStdoutFilter(py_logging.Filter):
     def filter(self, record: py_logging.LogRecord) -> bool:
         return not bool(getattr(record, "abx_cli_duplicate_stdout", False))
 
 
 def configure_cli_logging(*, debug: bool) -> None:
+    # Ordinary progress lines need no syntax highlighter or Rich render tree.
+    # Keep presentation imports off discovery/installation startup; detailed
+    # debug traces and help/reports still use the existing Rich formatting.
+    if not debug:
+        fmt = "%(message)s"
+        if _stream_is_tty(sys.stderr) and os.environ.get("TERM") != "dumb":
+            fmt = "\x1b[2m%(message)s\x1b[0m"
+        handler = py_logging.StreamHandler(sys.stderr)
+        handler.addFilter(_CliDuplicateStdoutFilter())
+        configure_logging(
+            level="INFO",
+            handler=handler,
+            fmt=fmt,
+            replace_handlers=True,
+        )
+        return
+
+    from rich.highlighter import ReprHighlighter
+    from rich.logging import RichHandler
+    from rich.text import Text
+
+    class _CliRichHandler(RichHandler):
+        _STDERR_PAYLOAD_PREFIX = "  \x1b[2;31m>\x1b[0m "
+        _STDOUT_PAYLOAD_PREFIX = "  > "
+
+        def render_message(
+            self,
+            record: py_logging.LogRecord,
+            message: str,
+        ) -> Text:
+            contains_ansi = "\x1b[" in message
+            lines = message.splitlines()
+            highlighter = (
+                getattr(record, "highlighter", None)
+                or self.highlighter
+                or getattr(self.console, "highlighter", None)
+            )
+            has_completed_process_payload = any(
+                line.lstrip(" ").startswith("> ")
+                or line.lstrip(" ").startswith(self._STDERR_PAYLOAD_PREFIX.strip())
+                for line in lines
+            )
+            if contains_ansi or has_completed_process_payload:
+                message_text = Text()
+                for idx, line in enumerate(lines):
+                    indent = line[: len(line) - len(line.lstrip(" "))]
+                    stripped = line[len(indent) :]
+                    if stripped.startswith(self._STDERR_PAYLOAD_PREFIX.strip()):
+                        message_text.append(indent)
+                        message_text.append(">", style="red")
+                        message_text.append(
+                            " " + stripped[len(self._STDERR_PAYLOAD_PREFIX.strip()) :],
+                            style="grey42",
+                        )
+                    elif stripped.startswith(self._STDOUT_PAYLOAD_PREFIX.strip()):
+                        message_text.append(indent + stripped, style="grey42")
+                    elif "\x1b[" in line:
+                        line_text = Text.from_ansi(line)
+                        if highlighter:
+                            line_text = highlighter(line_text)
+                        plain = line_text.plain
+                        for match in re.finditer(
+                            r"(?<![\w.])([A-Za-z_][\w]*)\.([A-Za-z_][\w]*)(?=\()",
+                            plain,
+                        ):
+                            method_name = match.group(2)
+                            method_start = match.start(2)
+                            method_end = match.end(2)
+                            if "cache" in method_name:
+                                line_text.stylize("#4e4e4e", method_start, method_end)
+                            elif method_name in {
+                                "install",
+                                "update",
+                                "uninstall",
+                                "exec",
+                            }:
+                                line_text.stylize("#d78700", method_start, method_end)
+                            elif method_name == "load" or method_name.startswith(
+                                "get_",
+                            ):
+                                line_text.stylize("#2e8b57", method_start, method_end)
+                        message_text.append_text(line_text)
+                    else:
+                        line_text = Text(line)
+                        if highlighter:
+                            line_text = highlighter(line_text)
+                        plain = line_text.plain
+                        for match in re.finditer(
+                            r"(?<![\w.])([A-Za-z_][\w]*)\.([A-Za-z_][\w]*)(?=\()",
+                            plain,
+                        ):
+                            method_name = match.group(2)
+                            method_start = match.start(2)
+                            method_end = match.end(2)
+                            if "cache" in method_name:
+                                line_text.stylize("#4e4e4e", method_start, method_end)
+                            elif method_name in {
+                                "install",
+                                "update",
+                                "uninstall",
+                                "exec",
+                            }:
+                                line_text.stylize("#d78700", method_start, method_end)
+                            elif method_name == "load" or method_name.startswith(
+                                "get_",
+                            ):
+                                line_text.stylize("#2e8b57", method_start, method_end)
+                        message_text.append_text(line_text)
+                    if idx < len(lines) - 1:
+                        message_text.append("\n")
+            else:
+                message_text = Text.from_ansi(message)
+                if highlighter:
+                    message_text = highlighter(message_text)
+                plain = message_text.plain
+                for match in re.finditer(
+                    r"(?<![\w.])([A-Za-z_][\w]*)\.([A-Za-z_][\w]*)(?=\()",
+                    plain,
+                ):
+                    method_name = match.group(2)
+                    method_start = match.start(2)
+                    method_end = match.end(2)
+                    if "cache" in method_name:
+                        message_text.stylize("#4e4e4e", method_start, method_end)
+                    elif method_name in {"install", "update", "uninstall", "exec"}:
+                        message_text.stylize("#d78700", method_start, method_end)
+                    elif method_name == "load" or method_name.startswith("get_"):
+                        message_text.stylize("#2e8b57", method_start, method_end)
+            if self.keywords is None:
+                self.keywords = self.KEYWORDS
+            if self.keywords:
+                message_text.highlight_words(self.keywords, "logging.keyword")
+            message_text.stylize("dim")
+            return message_text
+
     level = "DEBUG" if debug else "INFO"
     console = _console_for_stream(err=True)
     duplicate_stdout_filter = _CliDuplicateStdoutFilter()
@@ -787,6 +811,9 @@ def list_cached_binaries(
 
 
 def version_report(options: CliOptions):
+    from rich.highlighter import ReprHighlighter
+    from rich.text import Text
+
     import platform
 
     from . import ALL_PROVIDER_NAMES, EnvProvider

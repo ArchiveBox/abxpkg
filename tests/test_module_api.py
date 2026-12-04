@@ -9,6 +9,30 @@ from abxpkg.__init__ import _PROVIDER_NAME_PRIORITY, _provider_class
 
 
 class TestModuleApi:
+    def test_plain_cli_load_does_not_import_rich_rendering(self, tmp_path):
+        result = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                """
+import sys
+from abxpkg.cli import main
+sys.argv = ['abxpkg', 'load', 'python', '--binproviders', 'env', '--lib', sys.argv[1]]
+try:
+    main()
+except SystemExit as error:
+    assert error.code == 0
+assert 'rich.highlighter' not in sys.modules
+assert 'rich.logging' not in sys.modules
+""",
+                str(tmp_path / "lib"),
+            ],
+            capture_output=True,
+            text=True,
+        )
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert "(env) python" in result.stdout
+
     def test_cli_help_does_not_import_provider_validation(self):
         result = subprocess.run(
             [
