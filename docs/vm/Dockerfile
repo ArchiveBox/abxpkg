@@ -45,7 +45,7 @@ RUN uv venv /opt/venv && uv pip install --python /opt/venv/bin/python '/opt/abxp
 # avoids depending on a host service manager inside the browser guest.
 RUN printf '%s\n' 'export PATH="/opt/venv/bin:/home/linuxbrew/.linuxbrew/bin:/usr/local/bin:$PATH"' \
     'export COREPACK_HOME=/usr/local/share/corepack' \
-    'export SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt REQUESTS_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt NODE_EXTRA_CA_CERTS=/etc/ssl/certs/ca-certificates.crt UV_NATIVE_TLS=true' \
+    'export SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt REQUESTS_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt NODE_EXTRA_CA_CERTS=/etc/ssl/certs/ca-certificates.crt UV_SYSTEM_CERTS=true' \
     'export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_ANALYTICS=1' > /etc/profile.d/abxpkg.sh \
     && mkdir -p /nix/store /nix/var/nix /etc/nix \
     && chown -R user:user /nix \

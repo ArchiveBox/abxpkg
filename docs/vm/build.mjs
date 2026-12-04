@@ -80,7 +80,7 @@ try {
       SSL_CERT_FILE: '/etc/ssl/certs/ca-certificates.crt',
       REQUESTS_CA_BUNDLE: '/etc/ssl/certs/ca-certificates.crt',
       NODE_EXTRA_CA_CERTS: '/etc/ssl/certs/ca-certificates.crt',
-      UV_NATIVE_TLS: 'true',
+      UV_SYSTEM_CERTS: 'true',
       // Playwright's real cold start takes ~27 s under guest emulation.
       ABXPKG_VERSION_TIMEOUT: '60', ABXPKG_BINPROVIDERS: providers.stdout.trim(),
   };
