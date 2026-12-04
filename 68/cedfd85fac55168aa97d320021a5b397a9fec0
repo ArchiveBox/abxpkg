@@ -1,0 +1,25 @@
+tests/test_aptprovider.py
+  s_a41e5666b2cb9e::t_29cf5d8f26955e 18-20,22-56
+  s_a41e5666b2cb9e::t_0935423c221435 21
+docs/vm/build.mjs
+  s_a41e5666b2cb9e::t_25751205b7a4a7 144-147
+abxpkg/binprovider_apt.py
+  s_a41e5666b2cb9e::t_25751205b7a4a7 148-159,161-162,164-174
+  s_a41e5666b2cb9e::t_227ba04dc7479d 160,163
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "68cedfd85fac55168aa97d320021a5b397a9fec0",
+  "prompts": {},
+  "sessions": {
+    "s_a41e5666b2cb9e": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a22c04-5939-7053-ab90-939dc07308de",
+        "model": "gpt-6-astra"
+      },
+      "human_author": "Nick Sweeting <git@sweeting.me>"
+    }
+  }
+}
