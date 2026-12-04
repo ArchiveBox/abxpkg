@@ -9,6 +9,60 @@ from abxpkg.__init__ import _PROVIDER_NAME_PRIORITY, _provider_class
 
 
 class TestModuleApi:
+    def test_cli_help_does_not_import_provider_validation(self):
+        result = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                """
+import sys
+from abxpkg.cli import main
+sys.argv = ['abxpkg', '--help']
+try:
+    main()
+except SystemExit as error:
+    assert error.code == 0
+assert 'pydantic' not in sys.modules
+assert 'abxpkg.binprovider' not in sys.modules
+""",
+            ],
+            capture_output=True,
+            text=True,
+        )
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert "Manage binaries" in result.stdout
+        assert "install" in result.stdout
+
+    def test_provider_discovery_preserves_python_import_path(self, tmp_path):
+        result = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                """
+import sys
+from pathlib import Path
+from abxpkg import EnvProvider, UvProvider, PipProvider, NpmProvider
+original = list(sys.path)
+for provider_class in (UvProvider, PipProvider, NpmProvider):
+    provider = provider_class(install_root=Path(sys.argv[1]) / provider_class.__name__)
+    provider.setup_PATH()
+    assert str(provider.bin_dir) in provider.PATH.split(':')
+    assert sys.path == original, (provider.name, sys.path, original)
+provider = EnvProvider(install_root=Path(sys.argv[1]) / 'env')
+loaded = provider.load('python')
+assert loaded is not None
+assert sys.path == original, (sys.path, original)
+result = loaded.exec(cmd=['-c', 'import sys; print(sys.version_info.major)'])
+assert result.returncode == 0, result.stderr
+assert result.stdout.strip() == '3'
+""",
+                str(tmp_path),
+            ],
+            capture_output=True,
+            text=True,
+        )
+        assert result.returncode == 0, result.stdout + result.stderr
+
     def test_override_schema_does_not_share_values_or_evaluate_callables(
         self,
         tmp_path,

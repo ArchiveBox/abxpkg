@@ -2789,13 +2789,13 @@ class BinProvider(BaseModel):
         ambient, gets replaced with install_root/bin_dir paths, or prepends those dirs
         to an ambient seed. This method must not resolve INSTALLER_BINARY()
         from here or perform eager work at construction time.
+
+        Executable directories belong to the provider's subprocess environment,
+        assembled by build_exec_env(). Adding them to Python's sys.path makes
+        every later import search unrelated package-manager bins and lets those
+        bins shadow the caller's modules. Python dependencies travel through the
+        selected provider's ENV/PYTHONPATH, without mutating the host interpreter.
         """
-        for path in reversed(self.PATH.split(":")):
-            if path not in sys.path:
-                sys.path.insert(
-                    0,
-                    path,
-                )  # e.g. /opt/archivebox/bin:/bin:/usr/local/bin:...
 
     # _require_installer_bin removed: inline ``assert self.INSTALLER_BINARY()`` at callsites
 

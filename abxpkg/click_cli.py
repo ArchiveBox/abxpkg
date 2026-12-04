@@ -21,7 +21,7 @@ from rich.logging import RichHandler
 from rich.text import Text
 from rich.theme import Theme
 
-from .base_types import DEFAULT_ABXPKG_LIB_DIR
+from .config import default_abxpkg_lib_dir
 from .exceptions import ABXPkgError, BinProviderUnavailableError
 from .logging import (
     RICH_INSTALLED,
@@ -53,6 +53,9 @@ if TYPE_CHECKING:
 
 logger = get_logger(__name__)
 _INITIAL_ENV = dict(os.environ)
+# Keep the existing CLI constant, using the same platform-directory resolver
+# as base_types without importing its Pydantic validators for help alone.
+DEFAULT_ABXPKG_LIB_DIR = default_abxpkg_lib_dir()
 
 
 @dataclass(slots=True)
