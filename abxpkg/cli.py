@@ -888,6 +888,10 @@ def _load_cached(argv: list[str]) -> int | None:
         matches: list[str] = []
         for record in _cached_records(lib_dir, [provider_name], binary_name):
             raw_plan = record.get("exec_plan")
+            if command != "load" and (
+                not isinstance(raw_plan, dict) or raw_plan.get("install") is not True
+            ):
+                continue
             if _validated_cached_plan(raw_plan, run_context) is None:
                 continue
             line = _format_cached_load(record)

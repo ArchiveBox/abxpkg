@@ -1724,6 +1724,7 @@ class BinProvider(BaseModel):
         exec_provider: "BinProvider | None",
         run_context: str,
         loaded_version: SemVer | None = None,
+        install: bool = False,
         plan_key: str | None = None,
         runtime_providers: Iterable["BinProvider"] | None = None,
         base_env: Mapping[str, str] | None = None,
@@ -1823,6 +1824,10 @@ class BinProvider(BaseModel):
         )
         if exec_plan is None:
             return
+        # Only the caller holding the full Binary knows about overrides merged
+        # from every provider. Older/execution-only plans cannot prove that
+        # install() may reuse load(), so require an explicit positive decision.
+        exec_plan["install"] = install
         if plan_key is None:
             if record.get("exec_plan") == exec_plan:
                 return

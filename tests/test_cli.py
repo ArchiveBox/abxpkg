@@ -916,11 +916,11 @@ def test_warm_install_reuses_load_plan_without_cli_frameworks(tmp_path, command)
         "ABXPKG_LIB_DIR": str(tmp_path / "lib"),
         "ABXPKG_BINPROVIDERS": "env,uv",
     }
-    first = _run_abxpkg_cli("install", "python3", env_overrides=env)
+    first = _run_abxpkg_cli("install", "curl", env_overrides=env)
     assert first.returncode == 0, first.stderr
     repeated = _run_abxpkg_cli(
         command,
-        "python3",
+        "curl",
         env_overrides={**env, "PYTHONPROFILEIMPORTTIME": "1"},
     )
     assert repeated.returncode == 0, repeated.stderr
@@ -949,17 +949,47 @@ def test_warm_install_preserves_provider_install_requirements(
         "ABXPKG_LIB_DIR": str(tmp_path / "lib"),
         "ABXPKG_BINPROVIDERS": providers,
     }
-    first = _run_abxpkg_cli("install", "python3", env_overrides=env)
+    first = _run_abxpkg_cli("install", "curl", env_overrides=env)
     assert first.returncode == 0, first.stderr
     repeated = _run_abxpkg_cli(
         "install",
         *options,
-        "python3",
+        "curl",
         env_overrides={**env, "PYTHONPROFILEIMPORTTIME": "1"},
     )
     assert repeated.returncode == 0, repeated.stderr
     assert repeated.stdout == first.stdout
     assert "rich_click" in repeated.stderr
+
+
+@pytest.mark.parametrize(
+    ("binary_name", "providers"),
+    [("python3", "env,uv"), ("go", "env,goget")],
+)
+def test_warm_install_preserves_provider_default_overrides(
+    tmp_path,
+    test_machine,
+    binary_name,
+    providers,
+):
+    # GoGet's real default override for `go version` is merged into Binary.
+    # Such a Binary must retain install()'s provider-owned checks even when
+    # the caller passed no explicit --overrides option.
+    test_machine.require_tool(binary_name)
+    env = {
+        "ABXPKG_LIB_DIR": str(tmp_path / "lib"),
+        "ABXPKG_BINPROVIDERS": providers,
+    }
+    loaded = _run_abxpkg_cli("load", binary_name, env_overrides=env)
+    assert loaded.returncode == 0, loaded.stderr
+    installed = _run_abxpkg_cli(
+        "install",
+        binary_name,
+        env_overrides={**env, "PYTHONPROFILEIMPORTTIME": "1"},
+    )
+    assert installed.returncode == 0, installed.stderr
+    assert installed.stdout == loaded.stdout
+    assert "rich_click" in installed.stderr
 
 
 def test_warm_load_falls_back_when_context_or_cache_is_not_plain(tmp_path):

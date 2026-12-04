@@ -1386,6 +1386,7 @@ def _write_cached_execution(binary: Binary, run_context: str) -> None:
             exec_provider=binary.loaded_binprovider,
             run_context=run_context,
             loaded_version=binary.loaded_version,
+            install=not binary.overrides and len(provider_names) > 1,
         )
         provider.write_cached_request_projection(
             binary.name,
