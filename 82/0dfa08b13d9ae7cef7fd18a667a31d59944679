@@ -1,0 +1,16 @@
+docs/vm/Dockerfile
+  h_923c208e183a7b 48
+docs/vm/build.mjs
+  h_923c208e183a7b 83
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "820dfa08b13d9ae7cef7fd18a667a31d59944679",
+  "prompts": {},
+  "humans": {
+    "h_923c208e183a7b": {
+      "author": "Nick Sweeting <git@sweeting.me>"
+    }
+  }
+}
