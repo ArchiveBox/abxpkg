@@ -126,7 +126,10 @@ def test_interrupted_download_preserves_installed_browser(
             try:
                 target = configured('157.0.8103.38')
                 if interruption == 'timeout':
-                    target.install_timeout = 2
+                    # Allow the real installer to reach the download before
+                    # the observer freezes it; two seconds expired during
+                    # startup on CI, bypassing the partial-download check.
+                    target.install_timeout = 4
                 target.install('chromedriver')
             except (KeyboardInterrupt, subprocess.TimeoutExpired) as error:
                 expected = KeyboardInterrupt if interruption == 'signal' else subprocess.TimeoutExpired
