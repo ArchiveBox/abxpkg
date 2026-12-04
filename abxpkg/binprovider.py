@@ -39,9 +39,11 @@ from pathlib import Path
 if TYPE_CHECKING:
     from .binary import Binary
 
-from pydantic_core import ValidationError
+from pydantic_core import ValidationError, core_schema
 from pydantic import (
     BaseModel,
+    GetCoreSchemaHandler,
+    GetPydanticSchema,
     Field,
     TypeAdapter,
     validate_call,
@@ -472,7 +474,44 @@ class ShallowBinary(BaseModel):
         )
 
 
+_HANDLER_SCHEMAS: list[tuple[ConfigDict, core_schema.CoreSchema]] | None = None
+
+
 class BinProvider(BaseModel):
+    @classmethod
+    def __get_pydantic_core_schema__(
+        cls,
+        source: type[BaseModel],
+        handler: GetCoreSchemaHandler,
+    ) -> core_schema.CoreSchema:
+        field = cls.model_fields.get("overrides")
+        if (
+            _HANDLER_SCHEMAS is None
+            or cls.__dict__.get("__pydantic_complete__", False)
+            or field is None
+            or field.annotation != BinProviderOverrides
+        ):
+            return handler(source)
+        cached = _provider_overrides_schema(cls.model_config)
+        schema = cached["schema"] if cached["type"] == "definitions" else cached
+        # Bind reuse to this model's own field. A global TypedDict hook would
+        # also affect nested models, whose validation configuration can differ.
+        # Keep custom field validators outside the shared type schema, and
+        # restore FieldInfo so introspection and explicit rebuilds see the
+        # original model definition. Values still use Pydantic's full validator.
+        metadata = field.metadata
+        field.metadata = [
+            GetPydanticSchema(lambda _source, _handler: schema),
+            *metadata,
+        ]
+        try:
+            result = handler(source)
+        finally:
+            field.metadata = metadata
+        if cached["type"] == "definitions":
+            return core_schema.definitions_schema(result, cached["definitions"])
+        return result
+
     model_config = ConfigDict(
         extra="forbid",
         populate_by_name=True,
@@ -5555,6 +5594,25 @@ class HandlerDict(TypedDict, total=False):
     search: SearchHandlerValue
 
 
+def _provider_overrides_schema(config: ConfigDict) -> core_schema.CoreSchema:
+    from copy import deepcopy
+
+    assert _HANDLER_SCHEMAS is not None
+    for cached_config, cached_schema in _HANDLER_SCHEMAS:
+        if cached_config == config:
+            return cached_schema
+    # TypedDict validation inherits its surrounding model configuration.
+    # Reuse only an exact match, including strictness, aliases and extra-field
+    # handling. TypeAdapter builds the existing annotation and its recursive
+    # definitions; there is no parallel validation implementation or value cache.
+    schema = TypeAdapter(
+        BinProviderOverrides,
+        config={**config, "defer_build": False},
+    ).core_schema
+    _HANDLER_SCHEMAS.append((deepcopy(config), schema))
+    return schema
+
+
 # Binary.overrides map BinProviderName:ProviderFieldOrHandlerPatch
 # {'brew': {'install_args': [...], 'min_release_age': 0}}
 BinaryOverrides = dict[BinProviderName, HandlerDict]
@@ -5567,3 +5625,7 @@ BinProviderOverrides = dict[BinName | Literal["*"], HandlerDict]
 ShallowBinary.model_rebuild(_types_namespace=globals())
 BinProvider.model_rebuild(_types_namespace=globals())
 EnvProvider.model_rebuild(_types_namespace=globals())
+
+# The base models reference each other. Complete those definitions normally
+# before adapters can safely reuse their schemas in subsequent subclasses.
+_HANDLER_SCHEMAS = []
