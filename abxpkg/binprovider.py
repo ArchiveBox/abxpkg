@@ -5177,6 +5177,16 @@ class EnvProvider(BinProvider):
                         link_path.unlink()
 
         for provider in self._projection_providers:
+            # The base method always declines projection. Its providers cannot
+            # supply an Env candidate, so initializing their paths and reading
+            # their caches here only repeats later fallback discovery. Inspect
+            # the bound method so inherited overrides and instance callables
+            # keep their normal behavior.
+            if (
+                getattr(provider.env_projection_target, "__func__", None)
+                is BinProvider.env_projection_target
+            ):
+                continue
             try:
                 loaded = (
                     provider.load(bin_name_str, no_cache=True)

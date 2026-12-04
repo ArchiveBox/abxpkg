@@ -14,6 +14,7 @@ from typing import Any, cast
 import pytest
 
 from abxpkg import (
+    AptProvider,
     Binary,
     BrewProvider,
     EnvProvider,
@@ -28,6 +29,29 @@ from abxpkg.exceptions import BinaryUninstallError
 
 
 class TestEnvProvider:
+    def test_missing_host_binary_only_discovers_providers_that_can_project(
+        self,
+        tmp_path,
+    ):
+        apt = AptProvider(install_root=tmp_path / "apt")
+        pip = PipProvider(install_root=tmp_path / "pip")
+        uv = UvProvider(install_root=tmp_path / "uv")
+        provider = EnvProvider(install_root=tmp_path / "env")
+        provider.set_projection_providers([apt, pip, uv])
+        profile = cProfile.Profile()
+        with profile:
+            assert provider.load("abxpkg-missing-test-binary") is None
+        # A failed host lookup must not initialize unrelated package managers.
+        # UV's existing projection contract still gets its normal cache lookup.
+        setup_calls = {
+            call.code
+            for call in profile.getstats()
+            if getattr(call.code, "co_name", None) == "setup_PATH"
+        }
+        assert AptProvider.setup_PATH.__code__ not in setup_calls
+        assert PipProvider.setup_PATH.__code__ not in setup_calls
+        assert UvProvider.setup_PATH.__code__ in setup_calls
+
     def test_host_discovery_does_not_resolve_each_unrelated_provider_root(
         self,
         tmp_path,
