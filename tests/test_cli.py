@@ -910,6 +910,58 @@ def test_warm_load_uses_cached_plan_without_loading_cli_frameworks(tmp_path):
     assert "rich_click" in uncached.stderr
 
 
+@pytest.mark.parametrize("command", ["install", "add"])
+def test_warm_install_reuses_load_plan_without_cli_frameworks(tmp_path, command):
+    env = {
+        "ABXPKG_LIB_DIR": str(tmp_path / "lib"),
+        "ABXPKG_BINPROVIDERS": "env,uv",
+    }
+    first = _run_abxpkg_cli("install", "python3", env_overrides=env)
+    assert first.returncode == 0, first.stderr
+    repeated = _run_abxpkg_cli(
+        command,
+        "python3",
+        env_overrides={**env, "PYTHONPROFILEIMPORTTIME": "1"},
+    )
+    assert repeated.returncode == 0, repeated.stderr
+    assert repeated.stdout == first.stdout
+    assert "rich_click" not in repeated.stderr
+    assert "pydantic" not in repeated.stderr
+
+
+@pytest.mark.parametrize(
+    ("providers", "options"),
+    [
+        ("env", ()),
+        ("env,env", ()),
+        ("env,uv", ("--no-cache",)),
+        ("env,uv", ("--min-version=0.0.1",)),
+        ("env,uv", ("--postinstall-scripts=True",)),
+        ("env,uv", ("--debug=False",)),
+    ],
+)
+def test_warm_install_preserves_provider_install_requirements(
+    tmp_path,
+    providers,
+    options,
+):
+    env = {
+        "ABXPKG_LIB_DIR": str(tmp_path / "lib"),
+        "ABXPKG_BINPROVIDERS": providers,
+    }
+    first = _run_abxpkg_cli("install", "python3", env_overrides=env)
+    assert first.returncode == 0, first.stderr
+    repeated = _run_abxpkg_cli(
+        "install",
+        *options,
+        "python3",
+        env_overrides={**env, "PYTHONPROFILEIMPORTTIME": "1"},
+    )
+    assert repeated.returncode == 0, repeated.stderr
+    assert repeated.stdout == first.stdout
+    assert "rich_click" in repeated.stderr
+
+
 def test_warm_load_falls_back_when_context_or_cache_is_not_plain(tmp_path):
     lib = tmp_path / "lib"
     env = {

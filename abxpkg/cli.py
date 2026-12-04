@@ -470,7 +470,14 @@ def _parse_warm_argv(
     i = 0
     while i < len(argv):
         token = argv[i]
-        if command is None and token in {"load", "run", "exec", "env"}:
+        if command is None and token in {
+            "load",
+            "install",
+            "add",
+            "run",
+            "exec",
+            "env",
+        }:
             command = token
             i += 1
             continue
@@ -837,7 +844,11 @@ def _load_cached(argv: list[str]) -> int | None:
     if parsed is None:
         return None
     command, raw_lib_dir, raw_names, binary_name, binary_args = parsed
-    if command != "load" or binary_args or os.path.isabs(binary_name):
+    if (
+        command not in {"load", "install", "add"}
+        or binary_args
+        or os.path.isabs(binary_name)
+    ):
         return None
 
     lib_dir = _resolve_lib_dir(raw_lib_dir)
@@ -852,6 +863,13 @@ def _load_cached(argv: list[str]) -> int | None:
     if not provider_names or any(
         re.fullmatch(r"[a-z][a-z0-9_-]*", name) is None for name in provider_names
     ):
+        return None
+
+    # Binary.install already returns load() for a plain fallback chain.
+    # Reuse load's validated execution plan before importing every provider.
+    # A single-provider install has additional provider-owned requirements;
+    # it must still enter install(), even when that provider can load a binary.
+    if command != "load" and len(set(provider_names)) < 2:
         return None
 
     os.environ["ABXPKG_LIB_DIR"] = str(lib_dir)
