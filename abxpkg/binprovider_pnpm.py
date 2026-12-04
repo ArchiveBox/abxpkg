@@ -1226,9 +1226,13 @@ class PnpmProvider(BinProvider):
         )
         min_release_age = 7.0 if min_release_age is None else min_release_age
         install_args = install_args or self.get_install_args(bin_name)
-        if min_version:
+        if min_version or min_release_age > 0:
+            # An unversioned name means the latest dist-tag to pnpm. When that
+            # release is too young, a range lets pnpm select an eligible version
+            # without disabling the age restriction or changing explicit pins.
+            version_range = f">={min_version}" if min_version else "*"
             install_args = [
-                f"{arg}@>={min_version}"
+                f"{arg}@{version_range}"
                 if arg
                 and not arg.startswith(("-", ".", "/"))
                 and ":" not in arg.split("/")[0]
@@ -1311,9 +1315,13 @@ class PnpmProvider(BinProvider):
         )
         min_release_age = 7.0 if min_release_age is None else min_release_age
         install_args = install_args or self.get_install_args(bin_name)
-        if min_version:
+        if min_version or min_release_age > 0:
+            # An unversioned name means the latest dist-tag to pnpm. When that
+            # release is too young, a range lets pnpm select an eligible version
+            # without disabling the age restriction or changing explicit pins.
+            version_range = f">={min_version}" if min_version else "*"
             install_args = [
-                f"{arg}@>={min_version}"
+                f"{arg}@{version_range}"
                 if arg
                 and not arg.startswith(("-", ".", "/"))
                 and ":" not in arg.split("/")[0]

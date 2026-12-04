@@ -57,10 +57,13 @@ requests = []
 sys.addaudithook(lambda event, args: requests.append(args[0]) if event == 'urllib.Request' else None)
 host = EnvProvider(install_root=None).load('node')
 assert host is not None
+assert host.loaded_version is not None
 root = Path({str(tmp_path / "node")!r})
 provider = NodeProvider(install_root=root)
 assert provider.load('node') is None
-loaded = Binary(name='node', binproviders=[EnvProvider(install_root=None), provider], min_version=SemVer('22.12.0')).install()
+# The installed runtime meets this request even on runners with older Node.
+# Version upgrades are covered separately; this checks reuse without HTTP.
+loaded = Binary(name='node', binproviders=[EnvProvider(install_root=None), provider], min_version=host.loaded_version).install()
 assert loaded.loaded_abspath.resolve() == host.loaded_abspath.resolve()
 assert loaded.loaded_version == host.loaded_version
 assert not root.exists()
