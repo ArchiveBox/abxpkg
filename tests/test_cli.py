@@ -30,6 +30,20 @@ from abxpkg import PROVIDER_CLASS_BY_INSTALLER_BIN, EnvProvider, PnpmProvider
 from abxpkg.config import apply_exec_env, load_derived_cache, save_derived_cache
 
 
+@pytest.fixture(autouse=True)
+def restore_cli_environment():
+    # The real CLI exports options for provider subprocesses. CliRunner only
+    # restores keys passed in its `env`, so options from one invocation can
+    # otherwise constrain later tests (e.g. --binproviders=env prevents pnpm
+    # bootstrap). Each test must start with the caller's original environment.
+    original_env = os.environ.copy()
+    try:
+        yield
+    finally:
+        os.environ.clear()
+        os.environ.update(original_env)
+
+
 def test_cli_max_version_rejects_warm_run_and_installs_exact_version(tmp_path):
     options = [
         f"--lib={tmp_path / 'lib'}",
