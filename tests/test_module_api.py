@@ -24,6 +24,7 @@ except SystemExit as error:
     assert error.code == 0
 assert 'pydantic' not in sys.modules
 assert 'abxpkg.binprovider' not in sys.modules
+assert 'tomllib' not in sys.modules
 """,
             ],
             capture_output=True,

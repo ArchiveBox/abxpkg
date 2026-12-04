@@ -21,6 +21,7 @@ name = "abxpkg"
 version = "1.13.171"
 source = { editable = "." }
 dependencies = [
+    { name = "click" },
     { name = "packaging" },
     { name = "platformdirs" },
     { name = "pydantic" },
@@ -85,6 +86,7 @@ requires-dist = [
     { name = "ansible", marker = "extra == 'ansible'", specifier = ">=12.3.0" },
     { name = "ansible-core", marker = "extra == 'ansible'", specifier = ">=2.0.0" },
     { name = "ansible-runner", marker = "extra == 'ansible'", specifier = ">=2.4.2" },
+    { name = "click", specifier = ">=8.0" },
     { name = "packaging", specifier = ">=26.3" },
     { name = "paramiko", marker = "extra == 'pyinfra'", specifier = ">=5.0.0" },
     { name = "platformdirs", specifier = ">=4.9.2" },

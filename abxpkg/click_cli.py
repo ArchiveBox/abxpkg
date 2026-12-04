@@ -3,19 +3,20 @@ from __future__ import annotations
 import json
 import logging as py_logging
 import os
-import platform
 import re
 import shlex
 import shutil
 import sys
-import tomllib
 from contextlib import contextmanager
 from dataclasses import dataclass, fields, replace
 from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
-import rich_click as click
+# The options use Click's standard parsing behavior. Keep Rich on the command
+# renderer without constructing its unused per-option presentation metadata.
+import click
+from rich_click import RichGroup
 from rich.highlighter import ReprHighlighter
 from rich.logging import RichHandler
 from rich.text import Text
@@ -222,6 +223,9 @@ def get_package_version() -> str:
     try:
         return metadata.version("abxpkg")
     except metadata.PackageNotFoundError:
+        # TOML parsing is only needed for an unpackaged source checkout.
+        import tomllib
+
         pyproject_path = Path(__file__).resolve().parent.parent / "pyproject.toml"
         with pyproject_path.open("rb") as pyproject_file:
             project = tomllib.load(pyproject_file)
@@ -783,6 +787,8 @@ def list_cached_binaries(
 
 
 def version_report(options: CliOptions):
+    import platform
+
     from . import ALL_PROVIDER_NAMES, EnvProvider
     from .binprovider import DEFAULT_ENV_PATH, BinProvider
 
@@ -1824,6 +1830,7 @@ def clear_lib_dir(lib_dir: Path) -> None:
 
 
 @click.group(
+    cls=RichGroup,
     context_settings={"help_option_names": ["-h", "--help"]},
     invoke_without_command=True,
 )

@@ -42,6 +42,7 @@ dependencies = [
     "typing-extensions>=4.15.0",
     "platformdirs>=4.9.2",
     "pydantic>=2.12.5",
+    "click>=8.0",
     "rich-click>=1.9.7",
     "packaging>=26.3",
 ]
