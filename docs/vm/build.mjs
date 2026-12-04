@@ -141,6 +141,10 @@ try {
   // A successful save alone does not prove that a visitor can resume it.
   const restored = await createKernel({ distro: disk, restore: decodeSnapshot(encodeSnapshot(snapshot)), net: network() });
   try {
+    // Verify the visitor's account after restore, with no saved sudo timestamp.
+    // Build-time root access alone cannot detect a broken guest PAM/account state.
+    const sudo = await restored.exec('/usr/bin/sudo', ['-k', '-n', '/usr/bin/id', '-u']);
+    if (sudo.exitCode !== 0 || sudo.stdout.trim() !== '0') throw new Error(`Restored sudo failed: ${sudo.stderr}`);
     const started = performance.now();
     const firstEnv = await restored.exec('/opt/venv/bin/abxpkg', ['env'], { env });
     if (firstEnv.exitCode !== 0 || firstEnv.stdout !== cached.stdout) throw new Error('Restored guest environment differs');

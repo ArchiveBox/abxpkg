@@ -145,14 +145,34 @@ class AptProvider(BinProvider):
                     str(apt_abspath.parent),
                 )
                 PATH = self.PATH
-                dpkg_install_dirs = (
-                    dpkg_query.exec(
-                        cmd=["-L", "bash"],
-                        quiet=True,
+                dpkg_install_dirs = None
+                # dpkg-query -L reads this installed file list. Reading it here
+                # avoids starting a metadata-reader process on every fresh
+                # provider, without caching package state or guessing bin dirs.
+                # Custom tools/databases still go through the resolved reader.
+                if (
+                    not os.environ.get("DPKG_ROOT")
+                    and not os.environ.get("DPKG_ADMINDIR")
+                    and dpkg_query.loaded_abspath.resolve()
+                    == Path("/usr/bin/dpkg-query")
+                ):
+                    try:
+                        dpkg_install_dirs = (
+                            Path("/var/lib/dpkg/info/bash.list")
+                            .read_text()
+                            .splitlines()
+                        )
+                    except OSError:
+                        pass
+                if dpkg_install_dirs is None:
+                    dpkg_install_dirs = (
+                        dpkg_query.exec(
+                            cmd=["-L", "bash"],
+                            quiet=True,
+                        )
+                        .stdout.strip()
+                        .split("\n")
                     )
-                    .stdout.strip()
-                    .split("\n")
-                )
                 dpkg_bin_dirs = [
                     Path(path) for path in dpkg_install_dirs if path.endswith("/bin")
                 ]

@@ -15,6 +15,45 @@ from abxpkg.logging import format_subprocess_output
 
 
 class TestAptProviderConfig:
+    def test_path_discovery_reads_installed_package_file_list(
+        self,
+        tmp_path,
+        test_machine,
+    ):
+        test_machine.require_tool("apt-get")
+        code = """
+import json, os, subprocess, sys
+from pathlib import Path
+from abxpkg import AptProvider
+listed = subprocess.run(['dpkg-query', '-L', 'bash'], capture_output=True, text=True, check=True).stdout.splitlines()
+commands = []
+sys.addaudithook(lambda event, args: commands.append(args[1]) if event == 'subprocess.Popen' else None)
+provider = AptProvider()
+provider.setup_PATH()
+runtime_dirs = set(provider.PATH.split(os.pathsep))
+for path in listed:
+    if path.endswith('/bin'):
+        for directory in (Path(path), Path(path).with_name('sbin')):
+            if directory.is_dir():
+                assert str(directory) in runtime_dirs, (directory, runtime_dirs)
+assert not any('-L' in command for command in commands), commands
+# An explicitly selected database still uses dpkg-query, including no_cache.
+commands.clear()
+os.environ['DPKG_ADMINDIR'] = '/var/lib/dpkg'
+other = AptProvider()
+other.setup_PATH(no_cache=True)
+assert set(other.PATH.split(os.pathsep)) == runtime_dirs
+assert any('-L' in command for command in commands), commands
+print(json.dumps(sorted(runtime_dirs)))
+"""
+        proc = subprocess.run(
+            [sys.executable, "-c", code],
+            env={**os.environ, "ABXPKG_LIB_DIR": str(tmp_path / "lib")},
+            capture_output=True,
+            text=True,
+        )
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+
     def test_package_discovery_does_not_invoke_sudo(self, tmp_path, test_machine):
         test_machine.require_tool("apt-get")
         # Audit real subprocess launches in a fresh process. Metadata queries
