@@ -92,7 +92,12 @@ def test_interrupted_download_preserves_installed_browser(
                     )
                     for line in processes.splitlines():
                         pid, parent, command = line.strip().split(None, 2)
-                        if int(parent) == os.getpid() and 'chromedriver@157.0.8103.38' in command:
+                        # A child can still display this Python -c script
+                        # between fork and exec; its source also names the
+                        # target version, but it is not yet the installer.
+                        if (int(parent) == os.getpid() and ' -c ' not in command
+                                and ' install ' in command
+                                and 'chromedriver@157.0.8103.38' in command):
                             installer = int(pid)
                     continue
                 created = set(cache.iterdir()) - previous
