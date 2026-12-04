@@ -134,6 +134,35 @@ assert 'packaging.requirements' not in sys.modules
         assert cowsay is not None
         assert cowsay.exec(cmd=["-t", "still installed"]).returncode == 0
 
+    def test_revalidation_does_not_uninstall_lower_versioned_dependencies(
+        self,
+        tmp_path,
+        caplog,
+    ):
+        provider = UvProvider(
+            install_root=tmp_path / "managed",
+            postinstall_scripts=True,
+            min_release_age=0,
+        ).get_provider_with_overrides(
+            overrides={"cowsay": {"install_args": ["cowsay==6.1", "idna==3.10"]}},
+        )
+        installed = provider.install("cowsay", min_version=SemVer("6.0.0"))
+        assert installed is not None
+        caplog.clear()
+        # A forced revalidation must not remove a healthy primary package just
+        # because its independently versioned dependencies have smaller numbers.
+        with caplog.at_level(logging.DEBUG, logger="abxpkg"):
+            revalidated = provider.install(
+                "cowsay",
+                min_version=SemVer("6.0.0"),
+                no_cache=True,
+            )
+        assert revalidated is not None
+        assert revalidated.exec(cmd=["-t", "still installed"]).returncode == 0
+        assert not any(
+            "pip uninstall" in record.getMessage() for record in caplog.records
+        )
+
     def test_dependency_pins_preserve_unowned_env_fallback(self, tmp_path):
         external = (
             UvProvider(

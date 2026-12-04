@@ -1043,17 +1043,16 @@ class UvProvider(BinProvider):
             self._ensure_venv(target_root, no_cache=no_cache)
             if min_version:
                 tool_names = self.get_package_names(bin_name, install_args)
-                installed_versions = [
-                    self._version_from_uv_metadata(
-                        package_name,
-                        timeout=timeout,
-                        no_cache=no_cache,
-                    )
-                    for package_name in tool_names
-                ]
-                if any(
-                    version and version < min_version for version in installed_versions
-                ):
+                # Version bounds describe the primary package, as in load().
+                # Auxiliary packages have independent version schemes: comparing
+                # OpenTelemetry 1.x to Sentry 2.x would uninstall a healthy SDK
+                # during revalidation, breaking concurrent application startup.
+                installed_version = self._version_from_uv_metadata(
+                    tool_names[0],
+                    timeout=timeout,
+                    no_cache=no_cache,
+                )
+                if installed_version and installed_version < min_version:
                     uninstall_proc = self.exec(
                         bin_name=installer_bin,
                         cmd=[
