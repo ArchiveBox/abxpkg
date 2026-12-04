@@ -1,6 +1,6 @@
 __package__ = "abxpkg"
 
-from typing import Any
+from typing import Any, TYPE_CHECKING
 from typing import Self
 from pathlib import Path
 
@@ -39,6 +39,9 @@ from .base_types import (
     BinProviderName,
     PATHStr,
 )
+
+if TYPE_CHECKING:
+    from concurrent.futures import Future
 
 DEFAULT_PROVIDER = EnvProvider()
 logger = get_logger(__name__)
@@ -351,7 +354,7 @@ class Binary(ShallowBinary):
             and binary_min_release_age is None
         ):
             try:
-                return self.load(binproviders=binproviders, **extra_overrides)
+                return self._load(binproviders=binproviders, parallel=True)
             except BinaryLoadError:
                 pass
         for binprovider in selected_providers:
@@ -412,6 +415,20 @@ class Binary(ShallowBinary):
         no_cache=False,
         **extra_overrides,
     ) -> Self:
+        return self._load(
+            binproviders=binproviders,
+            no_cache=no_cache,
+            **extra_overrides,
+        )
+
+    def _load(
+        self,
+        binproviders: list[BinProviderName] | None = None,
+        no_cache: bool = False,
+        *,
+        parallel: bool = False,
+        **extra_overrides,
+    ) -> Self:
         assert self.name, f"No binary name was provided! {self}"
 
         # if we're already loaded, skip loading
@@ -429,14 +446,57 @@ class Binary(ShallowBinary):
 
         inner_exc: Exception | None = None
         errors = {}
-        for binprovider in self._binprovider_order(binproviders):
+        selected_providers = self._binprovider_order(binproviders)
+
+        def load_provider(
+            binprovider: BinProvider,
+        ) -> tuple[BinProvider, ShallowBinary | None]:
+            provider = self.get_binprovider(
+                binprovider_name=binprovider.name,
+                **extra_overrides,
+            )
+            if parallel and (
+                getattr(provider.set_projection_providers, "__func__", None)
+                is not BinProvider.set_projection_providers
+            ):
+                # Projection discovery can initialize another provider's PATH.
+                # Keep that context private too, so workers never mutate the
+                # original models while another worker is copying them.
+                provider.set_projection_providers(
+                    [item.model_copy(deep=True) for item in self.binproviders],
+                )
+            return provider, provider.load(self.name, no_cache=no_cache)
+
+        futures: list[Future[tuple[BinProvider, ShallowBinary | None]]] = []
+        for index, binprovider in enumerate(selected_providers):
             provider = binprovider
             try:
-                provider = self.get_binprovider(
-                    binprovider_name=binprovider.name,
-                    **extra_overrides,
+                if parallel and index == 1 and len(selected_providers) > 2:
+                    import os
+                    from concurrent.futures import ThreadPoolExecutor
+                    from contextvars import copy_context
+
+                    # A hit in the first provider should not start any fallback
+                    # work. Otherwise overlap subprocess/disk discovery, retaining
+                    # each provider's own load/cache path and isolated model copy.
+                    # Mixed sudo identities still need a Python preexec callback,
+                    # which is unsafe after forking from worker threads.
+                    if os.getuid() == os.geteuid():
+                        with ThreadPoolExecutor(
+                            max_workers=min(8, len(selected_providers) - 1),
+                        ) as pool:
+                            futures = [
+                                pool.submit(copy_context().run, load_provider, item)
+                                for item in selected_providers[1:]
+                            ]
+                        # Join before selection: Env discovery may publish a
+                        # projection, and no check may race a subsequent install
+                        # or validation. Completion order never changes priority.
+                provider, installed_bin = (
+                    futures[index - 1].result()
+                    if futures
+                    else load_provider(binprovider)
                 )
-                installed_bin = provider.load(self.name, no_cache=no_cache)
                 if installed_bin is not None and installed_bin.loaded_abspath:
                     return self._validated_loaded_copy(
                         installed_bin.loaded_binprovider or provider,

@@ -3042,21 +3042,31 @@ class BinProvider(BaseModel):
             exec_cmd: list[str],
             *,
             env: dict[str, str],
-            preexec_fn: Callable[[], None] | None = None,
+            drop_identity: bool = False,
             sudo_abspath: str | None = None,
         ) -> subprocess.CompletedProcess:
             if replace_process:
                 os.chdir(cwd_path)
-                if preexec_fn is not None:
-                    preexec_fn()
+                if drop_identity:
+                    drop_privileges()
                 os.execvpe(exec_cmd[0], exec_cmd, env)
 
-            def start_child_group() -> None:
-                os.setsid()
-                if preexec_fn is not None:
-                    preexec_fn()
-
             popen_kwargs = kwargs.copy()
+            # Let subprocess perform session/identity changes in native code.
+            # Python callbacks after fork can deadlock on locks inherited from
+            # concurrent provider checks, even when the callback only sets IDs.
+            popen_kwargs["start_new_session"] = True
+            if drop_identity:
+                if os.getuid() == 0 and current_euid != 0:
+                    # This legacy sudo state must regain effective root before
+                    # dropping its group; subprocess applies group before user.
+                    # Discovery stays sequential in this mixed-identity state.
+                    popen_kwargs["preexec_fn"] = drop_privileges
+                elif current_euid == 0 or (
+                    run_as_uid == current_euid
+                    and run_as_gid in (os.getgid(), os.getegid())
+                ):
+                    popen_kwargs.update(user=run_as_uid, group=run_as_gid)
             capture_output = popen_kwargs.pop("capture_output", True)
             if capture_output:
                 timeout = popen_kwargs.pop("timeout", None)
@@ -3088,7 +3098,6 @@ class BinProvider(BaseModel):
                     exec_cmd,
                     cwd=str(cwd_path),
                     env=env,
-                    preexec_fn=start_child_group,
                     **popen_kwargs,
                 ) as proc:
                     try:
@@ -3219,7 +3228,6 @@ class BinProvider(BaseModel):
                 exec_cmd,
                 cwd=str(cwd_path),
                 env=env,
-                preexec_fn=start_child_group,
                 **popen_kwargs,
             )
             previous_handlers: dict[int, Any] = {}
@@ -3326,7 +3334,7 @@ class BinProvider(BaseModel):
         proc = _run_exec(
             cmd,
             env=dropped_env,
-            preexec_fn=drop_privileges,
+            drop_identity=True,
         )
         if sudo_failure_output and proc.returncode != 0:
             return subprocess.CompletedProcess(

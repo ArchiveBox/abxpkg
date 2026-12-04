@@ -1315,6 +1315,37 @@ print(json.dumps({"before": before, "after": os.isatty(0),
             "child_tty": str(inherit_stdin),
         }
 
+    def test_exec_does_not_run_python_after_fork(self):
+        # Python callbacks after fork can inherit locks held by discovery
+        # threads. Observe an actual child launch in an isolated interpreter so
+        # the at-fork observer cannot affect other tests or their subprocesses.
+        result = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                """
+import json, os, sys
+from abxpkg import EnvProvider
+read_fd, write_fd = os.pipe()
+os.set_blocking(read_fd, False)
+os.register_at_fork(after_in_child=lambda: os.write(write_fd, b'python callback'))
+result = EnvProvider().exec(
+    sys.executable,
+    ['-c', 'import json, os; print(json.dumps([os.getuid(), os.geteuid(), os.getgid(), os.getegid(), os.getsid(0) == os.getpid()]))'],
+    timeout=5, check=True,
+)
+assert json.loads(result.stdout) == [os.getuid(), os.geteuid(), os.getgid(), os.getegid(), True]
+os.close(write_fd)
+assert os.read(read_fd, 100) == b'', 'Python ran after fork'
+os.close(read_fd)
+""",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        assert result.returncode == 0, result.stderr
+
     def test_docs_url_returns_provider_specific_link_for_unloaded_binary(self):
         from abxpkg import Binary, ShallowBinary
 

@@ -1,6 +1,7 @@
 import cProfile
 import logging
 import tempfile
+import threading
 from pathlib import Path
 
 import pytest
@@ -51,6 +52,37 @@ class TestBinary:
         assert result.exec(cmd=["--version"]).returncode == 0
         assert not (tmp_path / "uv" / "venv").exists()
 
+    def test_install_checks_fallback_providers_in_threads(self, tmp_path):
+        binary = Binary(
+            name="pytest",
+            binproviders=[
+                UvProvider(install_root=tmp_path / "uv"),
+                PipProvider(install_root=tmp_path / "pip"),
+                EnvProvider(install_root=tmp_path / "env"),
+            ],
+        )
+        checked = set()
+
+        def observe(frame, event, arg):
+            # Observe real provider calls, without replacing discovery, cache
+            # validation, version probes, or any subprocess implementation.
+            if event == "call" and frame.f_code.co_name == "load":
+                provider = frame.f_locals.get("self")
+                if isinstance(provider, BinProvider):
+                    checked.add(provider.name)
+
+        previous = threading.getprofile()
+        threading.setprofile(observe)
+        try:
+            loaded = binary.install()
+        finally:
+            threading.setprofile(previous)
+        assert {"pip", "env"} <= checked
+        assert loaded.loaded_binprovider.name == "env"
+        assert loaded.exec(cmd=["--version"]).returncode == 0
+        assert not (tmp_path / "uv" / "venv").exists()
+        assert not (tmp_path / "pip" / "venv").exists()
+
     def test_max_version_rejects_and_downgrades_real_installed_package(self, tmp_path):
         provider = UvProvider(install_root=tmp_path / "uv", postinstall_scripts=True)
         newer = Binary(
@@ -59,6 +91,23 @@ class TestBinary:
             overrides={"uv": {"install_args": ["black==24.4.2"]}},
         ).install()
         assert newer.loaded_version == SemVer("24.4.2")
+
+        # The parallel preflight must reuse the higher-priority installation,
+        # even if Env also finds a host binary or projects this managed one.
+        original = provider.model_dump()
+        reused = Binary(
+            name="black",
+            binproviders=[
+                PipProvider(install_root=tmp_path / "unused-pip"),
+                provider,
+                EnvProvider(install_root=tmp_path / "env"),
+            ],
+        ).install()
+        assert reused.loaded_binprovider.name == "uv"
+        assert reused.loaded_version == newer.loaded_version
+        assert reused.loaded_abspath == newer.loaded_abspath
+        assert provider.model_dump() == original
+        assert not (tmp_path / "unused-pip" / "venv").exists()
 
         pinned = Binary(
             name="black",
