@@ -5162,20 +5162,29 @@ class EnvProvider(BinProvider):
                         if projected_path == link_path and link_path.is_symlink()
                         else None
                     )
-                # Validate and cache the projected launcher through load()'s
-                # normal path. A version-only probe here made load() repeat the
-                # same subprocess immediately afterward. Keep external probes
-                # and custom handlers outside the mutation lock: they may
-                # resolve dependencies through another provider.
-                if (
-                    self._try_load_at_abspath(
-                        bin_name_str,
-                        projected_abspath,
-                        quiet=True,
-                        no_cache=no_cache,
+                # A forced load hashes the selected launcher after discovery.
+                # Only probe its version here so a broken projection can still
+                # fall through without hashing the same bytes twice.
+                if no_cache:
+                    usable = (
+                        self._get_version_at_abspath(
+                            bin_name_str,
+                            projected_abspath,
+                            quiet=True,
+                        )
+                        is not None
                     )
-                    is not None
-                ):
+                else:
+                    # A normal load can reuse this validated metadata.
+                    usable = (
+                        self._try_load_at_abspath(
+                            bin_name_str,
+                            projected_abspath,
+                            quiet=True,
+                        )
+                        is not None
+                    )
+                if usable:
                     return projected_abspath
                 with self.mutation_lock():
                     if (

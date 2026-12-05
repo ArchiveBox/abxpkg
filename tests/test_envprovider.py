@@ -392,6 +392,33 @@ print(json.dumps({'first': first, 'commands': commands}))
         assert provider.load_cached_binary("python3", loaded.loaded_abspath) is None
         assert "legacy-cache-key" not in load_derived_cache(derived_env_path)
 
+    def test_forced_host_reload_hashes_the_selected_launcher_once(self, tmp_path):
+        git = shutil.which("git")
+        assert git is not None
+        provider = EnvProvider(
+            install_root=tmp_path / "lib" / "env",
+            PATH=str(Path(git).parent),
+        )
+        warm = provider.load("git")
+        assert warm is not None and warm.is_valid
+
+        profile = cProfile.Profile()
+        with profile:
+            refreshed = provider.load("git", no_cache=True)
+        assert refreshed is not None and refreshed.is_valid
+        assert refreshed.loaded_abspath == warm.loaded_abspath
+        assert refreshed.loaded_version == warm.loaded_version
+        assert refreshed.loaded_sha256 == warm.loaded_sha256 != UNKNOWN_SHA256
+        assert refreshed.exec(cmd=("--version",)).returncode == 0
+        assert (
+            sum(
+                call.callcount
+                for call in profile.getstats()
+                if getattr(call.code, "co_name", None) == "get_sha256"
+            )
+            == 1
+        )
+
     def test_unchanged_projection_does_not_replace_cache_file(self, tmp_path):
         provider = EnvProvider(install_root=tmp_path / "lib" / "env")
         loaded = provider.load("python3")
