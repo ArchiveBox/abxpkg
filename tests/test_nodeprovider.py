@@ -1,10 +1,12 @@
 import pwd
 import os
 import json
+import urllib.error
 import urllib.request
 import tempfile
 import subprocess
 import sys
+from email.message import Message
 from pathlib import Path
 
 from abxpkg import Binary, NodeProvider, SemVer
@@ -90,7 +92,9 @@ assert requests == [], requests
         provider = NodeProvider(install_root=root)
 
         def unavailable(url, *args, **kwargs):
-            raise urllib.error.HTTPError(url, 502, "download unavailable", None, None)
+            raise urllib.error.HTTPError(
+                url, 502, "download unavailable", Message(), None
+            )
 
         monkeypatch.setattr(urllib.request, "urlopen", unavailable)
         with pytest.raises(urllib.error.HTTPError, match="502"):
