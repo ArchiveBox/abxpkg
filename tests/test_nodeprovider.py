@@ -93,7 +93,11 @@ assert requests == [], requests
 
         def unavailable(url, *args, **kwargs):
             raise urllib.error.HTTPError(
-                url, 502, "download unavailable", Message(), None
+                url,
+                502,
+                "download unavailable",
+                Message(),
+                None,
             )
 
         monkeypatch.setattr(urllib.request, "urlopen", unavailable)
