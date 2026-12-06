@@ -3985,6 +3985,7 @@ class BinProvider(BaseModel):
 
         self.setup_PATH(no_cache=no_cache)
         update_log = None
+        update_error: Exception | None = None
         exec_log_prefix_token = ACTIVE_EXEC_LOG_PREFIX.set(
             f"⬆ Updating {bin_name} via {self.name}...",
         )
@@ -4005,6 +4006,7 @@ class BinProvider(BaseModel):
                 ),
             )
         except Exception as err:
+            update_error = err
             update_log = f"❌ {self.__class__.__name__} Failed to update {bin_name}, got {err.__class__.__name__}: {err}"
             if not quiet:
                 raise
@@ -4032,13 +4034,20 @@ class BinProvider(BaseModel):
                 f"❌ {self.__class__.__name__} Unable to find version for {bin_name} after updating. PATH={self.PATH} LOG={update_log}"
             )
         if result is not None:
-            self._assert_version_bounds_satisfied(
-                bin_name=bin_name,
-                action="update",
-                loaded_version=result.loaded_version,
-                min_version=min_version,
-                max_version=max_version,
-            )
+            try:
+                self._assert_version_bounds_satisfied(
+                    bin_name=bin_name,
+                    action="update",
+                    loaded_version=result.loaded_version,
+                    min_version=min_version,
+                    max_version=max_version,
+                )
+            except ValueError:
+                # A failed upgrade can leave the old binary in place. Report
+                # what prevented the upgrade rather than just its old version.
+                if update_error is not None:
+                    raise update_error from None
+                raise
         return result
 
     @final

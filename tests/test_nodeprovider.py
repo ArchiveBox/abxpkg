@@ -77,6 +77,26 @@ assert requests == [], requests
         )
         assert result.returncode == 0, result.stdout + result.stderr
 
+    def test_failed_update_reports_download_error_when_old_node_is_too_old(
+        self,
+        tmp_path,
+        monkeypatch,
+    ):
+        root = tmp_path / "node"
+        binary = root / "bin" / "node"
+        binary.parent.mkdir(parents=True)
+        binary.write_text("#!/bin/sh\nprintf 'v22.23.5\\n'\n")
+        binary.chmod(0o755)
+        provider = NodeProvider(install_root=root)
+
+        def unavailable(url, *args, **kwargs):
+            raise urllib.error.HTTPError(url, 502, "download unavailable", None, None)
+
+        monkeypatch.setattr(urllib.request, "urlopen", unavailable)
+        with pytest.raises(urllib.error.HTTPError, match="502"):
+            provider.install("node", quiet=True, min_version=SemVer("24.0.0"))
+        assert provider.load("node").loaded_version == SemVer("22.23.5")
+
     def test_install_default_tracks_node_major_without_resolving_a_release(
         self,
         tmp_path,
