@@ -63,13 +63,18 @@ def abxpkg_cache_dir_default(provider_name: str) -> Path | None:
         return Path(specific).expanduser().resolve()
     lib_dir = os.environ.get("ABXPKG_LIB_DIR", "").strip()
     if lib_dir:
-        cache_dir = Path(lib_dir).expanduser().resolve() / "cache" / provider_name
-        # Package managers lock their cache even for read-only queries such as
-        # ``uv pip show``, so a read-only lib dir needs a writable cache elsewhere.
-        if path_is_on_read_only_filesystem(cache_dir):
-            return abxpkg_ephemeral_cache_dir_default(provider_name)
-        return cache_dir
+        return abxpkg_lib_cache_dir(Path(lib_dir).expanduser().resolve(), provider_name)
     return None
+
+
+def abxpkg_lib_cache_dir(lib_dir: Path, provider_name: str) -> Path:
+    """Resolve ``<lib_dir>/cache/<provider>``, or a writable cache if lib_dir is read-only."""
+    cache_dir = lib_dir / "cache" / provider_name
+    # Package managers lock their cache even for read-only queries such as
+    # ``uv pip show``, so a read-only lib dir needs a writable cache elsewhere.
+    if path_is_on_read_only_filesystem(cache_dir):
+        return abxpkg_ephemeral_cache_dir_default(provider_name)
+    return cache_dir
 
 
 def abxpkg_ephemeral_cache_home_default() -> Path:

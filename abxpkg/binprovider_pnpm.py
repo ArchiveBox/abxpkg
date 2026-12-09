@@ -25,6 +25,7 @@ from .base_types import (
     abxpkg_ephemeral_cache_dir_default,
     abxpkg_ephemeral_cache_home_default,
     abxpkg_install_root_default,
+    abxpkg_lib_cache_dir,
     bin_abspath,
 )
 from .binary import Binary
@@ -238,7 +239,7 @@ class PnpmProvider(BinProvider):
             return Path(specific_cache_dir).expanduser().resolve()
         managed_lib_dir = self._managed_lib_dir()
         default_cache_dir = (
-            managed_lib_dir / "cache" / "pnpm"
+            abxpkg_lib_cache_dir(managed_lib_dir, "pnpm")
             if managed_lib_dir is not None
             else abxpkg_cache_dir_default("pnpm") or Path(USER_CACHE_PATH)
         )

@@ -35,10 +35,11 @@ print(f'PASS: installed {installed.loaded_abspath}')
 READ_ONLY_SCRIPT = r"""
 import os
 from pathlib import Path
-from abxpkg import EnvProvider, UvProvider
+from abxpkg import EnvProvider, PnpmProvider, UvProvider
 
 lib = Path('/abx-lib')
 assert os.statvfs(lib).f_flag & os.ST_RDONLY
+cache_home = Path(os.environ['ABXPKG_TMP_CACHE_DIR'])
 before = sorted(lib.rglob('*'))
 
 uv = UvProvider(install_root=lib / 'uv')
@@ -62,6 +63,9 @@ shown = uv.exec(
 )
 assert shown.returncode == 0, shown.stderr
 assert 'Name: cowsay' in shown.stdout
+assert any((cache_home / 'uv').iterdir())
+# pnpm picks its store outside the shared helper; it must fall back the same way.
+assert PnpmProvider(install_root=lib / 'pnpm').cache_dir == cache_home / 'pnpm'
 
 # Existing projections keep working; new ones cannot be created, so the host
 # binary is used directly, also for a provider root the build never created.
@@ -105,6 +109,10 @@ def test_read_only_lib_dir_resolves_installed_and_host_binaries(test_machine):
                 "run",
                 "--rm",
                 "-i",
+                "--tmpfs",
+                "/abx-cache",
+                "-e",
+                "ABXPKG_TMP_CACHE_DIR=/abx-cache",
                 "-e",
                 "ABXPKG_LIB_DIR=/abx-lib",
                 "-e",

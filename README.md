@@ -750,7 +750,7 @@ All abxpkg env vars are read once at import time and only apply when set. Explic
 
 Install-root precedence (most specific wins): explicit `install_root=` / provider alias kwarg > `ABXPKG_<NAME>_ROOT` > `ABXPKG_LIB_DIR/<name>` > provider-specific built-in default / native global mode.
 
-`ABXPKG_LIB_DIR` may be on a read-only mount, such as a container image's preinstalled library under a read-only root filesystem. Already-installed binaries still load: `env` uses host binaries directly instead of adding new `env/bin` links, `derived.env` records are only read, and package-manager caches that would live in `$ABXPKG_LIB_DIR/cache/<provider>` use `$ABXPKG_TMP_CACHE_DIR/<provider>` (default `$TMPDIR/abxpkg-cache-<uid>/<provider>`) unless `ABXPKG_<PROVIDER>_CACHE_DIR` is set. Installing new packages into it fails.
+`ABXPKG_LIB_DIR` may be on a read-only mount, such as a container image's preinstalled library under a read-only root filesystem. Already-installed binaries still load: `env` uses host binaries directly instead of adding new `env/bin` links, `derived.env` records are only read, and package-manager caches that would live in `$ABXPKG_LIB_DIR/cache/<provider>` use `$ABXPKG_TMP_CACHE_DIR/<provider>` (default `$TMPDIR/abxpkg-cache-<uid>/<provider>`) unless `ABXPKG_<PROVIDER>_CACHE_DIR` is set. That cache location must be writable: under a read-only root filesystem, point `ABXPKG_TMP_CACHE_DIR` (or `ABXPKG_<PROVIDER>_CACHE_DIR`) at a writable mount such as a tmpfs. Installing new packages into a read-only lib dir fails.
 
 **Provider-specific binary overrides:**
 
