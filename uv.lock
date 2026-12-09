@@ -4,16 +4,16 @@ requires-python = ">=3.12, <3.15"
 
 [[package]]
 name = "abxbus"
-version = "2.5.102"
+version = "2.5.103"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "pydantic" },
     { name = "typing-extensions" },
     { name = "uuid7" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/d9/94/c04e2ac4b695a45add6ad9269c493e5b0761ab72f49aba53d5d3bf2241fd/abxbus-2.5.102.tar.gz", hash = "sha256:8851e41cada855e1f6aa583f614105d2d600fe5dc3704cc44207dda36349f22f", size = 143404, upload-time = "2026-12-04T03:42:09.17Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/e0/94/1f44284e49d9f9c30e966214b71b1c249bcd6c1cd5c049480b74a90d214d/abxbus-2.5.103.tar.gz", hash = "sha256:204a3957f0a5f93f93e3474d3ab59cdd655d273061e4f412af7329b61d284aa3", size = 143407, upload-time = "2026-12-09T18:03:58.902Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/eb/da/933ec376ce35f41a70a803be105629a77bf72d60f3df3cc75d14cd56efcc/abxbus-2.5.102-py3-none-any.whl", hash = "sha256:e80022e181f40045e13e872cd2a86774a23ec14786ba64955ee07531ea38adda", size = 134072, upload-time = "2026-12-04T03:42:08.164Z" },
+    { url = "https://files.pythonhosted.org/packages/13/a4/4aef9173078976f78e90c59cbe55c0fc383e3fd7d0bbdc37390ff8b9ca55/abxbus-2.5.103-py3-none-any.whl", hash = "sha256:67a9bb3de55fb7d381c62afa3b272919e35a0784c2223cac214a265e8c07232e", size = 134072, upload-time = "2026-12-09T18:03:57.619Z" },
 ]
 
 [[package]]
