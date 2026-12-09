@@ -4552,13 +4552,19 @@ class EnvProvider(BinProvider):
             gid = self.get_pw_record(uid).pw_gid
         except KeyError:
             gid = os.getegid()
+        projected_path = Path(projected_abspath).expanduser().absolute()
+        # Only an env/bin link is ours to re-own. Without a bin_dir, or with a
+        # read-only one, the host binary itself is returned in its place.
+        is_direct_projection = (
+            self.bin_dir is not None and projected_path.parent == self.bin_dir
+        )
         paths = [
             self.install_root.parent.parent if self.install_root is not None else None,
             self.install_root.parent if self.install_root is not None else None,
             self.install_root,
             self.bin_dir.parent if self.bin_dir is not None else None,
             self.bin_dir,
-            Path(projected_abspath),
+            projected_path if is_direct_projection else None,
             self.derived_env_path,
         ]
         for path in paths:

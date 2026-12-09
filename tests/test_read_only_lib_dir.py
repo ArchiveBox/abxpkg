@@ -74,6 +74,15 @@ for env_root in (lib / 'env', lib / 'never-installed'):
     result = uname.exec(cmd=['-s'], timeout=30)
     assert result.stdout.strip() == 'Linux', result.stderr
 
+# A host binary used in place of a projection keeps its owner, even when root
+# projects it for another runtime user.
+assert os.geteuid() == 0
+host_owner = os.stat(uname.loaded_abspath)
+projected = EnvProvider(install_root=lib / 'env', euid=65534).project_binary(uname, 'uname')
+assert projected == uname.loaded_abspath
+owner = os.stat(uname.loaded_abspath)
+assert (owner.st_uid, owner.st_gid) == (host_owner.st_uid, host_owner.st_gid)
+
 assert sorted(lib.rglob('*')) == before
 print('PASS: read-only lib dir resolves installed and host binaries')
 """
