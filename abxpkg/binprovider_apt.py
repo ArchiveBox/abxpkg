@@ -3,10 +3,12 @@ __package__ = "abxpkg"
 
 import fcntl
 import os
+import subprocess
 import sys
 import time
 from contextlib import contextmanager
 from pathlib import Path
+from tempfile import TemporaryFile
 
 from pydantic import Field, model_validator
 from typing import ClassVar, Self
@@ -18,6 +20,20 @@ from .binprovider import BinProvider, EnvProvider, ShallowBinary, remap_kwargs
 from .logging import format_subprocess_output
 
 _LAST_UPDATE_CHECK = None
+_APT_INSTALL_REFRESH: (
+    tuple[
+        tuple[
+            int,
+            Path | None,
+            Path,
+            str | None,
+            str | None,
+            tuple[Path, int, int, int] | None,
+        ],
+        float,
+    ]
+    | None
+) = None
 UPDATE_CHECK_INTERVAL = 60 * 60 * 24  # 1 day
 APT_LOCK_PATH = Path("/tmp/abxpkg-apt.lock")
 DEFAULT_APT_KEYRING_DIR = Path("/etc/apt/keyrings")
@@ -106,28 +122,82 @@ class AptProvider(BinProvider):
         install_cmd: list[str] | None = None,
         timeout: int | None = None,
     ) -> None:
-        global _LAST_UPDATE_CHECK
+        global _LAST_UPDATE_CHECK, _APT_INSTALL_REFRESH
+        assert apt_get.loaded_abspath
+        apt_config = os.environ.get("APT_CONFIG")
+        config_identity = None
+        can_reuse_refresh = not custom_repositories_configured
+        if apt_config:
+            try:
+                config_path = Path(apt_config).resolve()
+                config_stat = config_path.stat()
+                config_identity = (
+                    config_path,
+                    config_stat.st_dev,
+                    config_stat.st_ino,
+                    config_stat.st_mtime_ns,
+                )
+            except OSError:
+                can_reuse_refresh = False
+        refresh_scope = (
+            self.EUID,
+            self.install_root,
+            apt_get.loaded_abspath.resolve(),
+            os.environ.get("DPKG_ROOT"),
+            os.environ.get("DPKG_ADMINDIR"),
+            config_identity,
+        )
         if install_cmd is not None and not custom_repositories_configured:
-            plan = apt_get.exec(
-                cmd=["--simulate", *install_cmd],
-                timeout=timeout,
-                quiet=True,
-            )
-            if plan.returncode == 0:
-                return
+            # URI plans can include credentials even though they use no network.
+            # Keep their bodies out of the generic subprocess debug formatter.
+            with TemporaryFile(
+                mode="w+t",
+                encoding="utf-8",
+                errors="replace",
+            ) as archives:
+                plan = apt_get.exec(
+                    cmd=["--print-uris", "--download-only", *install_cmd],
+                    timeout=timeout,
+                    quiet=True,
+                    capture_output=False,
+                    stdout=archives,
+                    stderr=subprocess.DEVNULL,
+                )
+                if plan.returncode == 0:
+                    archives.seek(0)
+                    remote_archives = any(
+                        line.startswith("'")
+                        and not line.startswith(("'file:", "'copy:", "'cdrom:"))
+                        for line in archives
+                    )
+                    # A solvable plan can still name removed archives. Cached
+                    # and local archives can be installed without a refresh.
+                    if not remote_archives or (
+                        can_reuse_refresh
+                        and _APT_INSTALL_REFRESH is not None
+                        and _APT_INSTALL_REFRESH[0] == refresh_scope
+                        and time.time() - _APT_INSTALL_REFRESH[1]
+                        <= UPDATE_CHECK_INTERVAL
+                    ):
+                        return
 
         # Opaque native installers such as Puppeteer don't expose a package
         # plan. Update their configured lists before they call apt, rather
         # than inferring completeness from files left by other installs.
-        assert apt_get.loaded_abspath
+        _APT_INSTALL_REFRESH = None
         result = self.exec(
             bin_name=apt_get.loaded_abspath,
-            cmd=["update", "-qq"],
+            cmd=["update", "-qq", "-o", "APT::Update::Error-Mode=any"],
             timeout=timeout,
         )
         if result.returncode != 0:
             self._raise_proc_error("update", "package indexes", result)
-        _LAST_UPDATE_CHECK = time.time()
+        # Older APT releases can ignore Error-Mode. Do not reuse a partial update
+        # when those versions report download warnings without a nonzero exit.
+        if not (result.stderr or "").strip():
+            _LAST_UPDATE_CHECK = time.time()
+            if can_reuse_refresh:
+                _APT_INSTALL_REFRESH = (refresh_scope, _LAST_UPDATE_CHECK)
 
     def setup_PATH(self, no_cache: bool = False) -> None:
         """Populate PATH on first use from dpkg-discovered package runtime bin dirs, not from apt-get itself."""
