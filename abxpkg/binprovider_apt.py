@@ -109,7 +109,9 @@ class AptProvider(BinProvider):
         global _LAST_UPDATE_CHECK
         if install_cmd is not None and not custom_repositories_configured:
             plan = apt_get.exec(
-                cmd=["--simulate", *install_cmd], timeout=timeout, quiet=True
+                cmd=["--simulate", *install_cmd],
+                timeout=timeout,
+                quiet=True,
             )
             if plan.returncode == 0:
                 return
@@ -119,7 +121,9 @@ class AptProvider(BinProvider):
         # than inferring completeness from files left by other installs.
         assert apt_get.loaded_abspath
         result = self.exec(
-            bin_name=apt_get.loaded_abspath, cmd=["update", "-qq"], timeout=timeout
+            bin_name=apt_get.loaded_abspath,
+            cmd=["update", "-qq"],
+            timeout=timeout,
         )
         if result.returncode != 0:
             self._raise_proc_error("update", "package indexes", result)
