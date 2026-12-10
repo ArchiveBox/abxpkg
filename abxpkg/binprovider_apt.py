@@ -98,6 +98,33 @@ class AptProvider(BinProvider):
             return False
         return not self.apt_lists_recent(lists_dir)
 
+    def refresh_apt_cache(
+        self,
+        apt_get: ShallowBinary,
+        *,
+        custom_repositories_configured: bool = False,
+        install_cmd: list[str] | None = None,
+        timeout: int | None = None,
+    ) -> None:
+        global _LAST_UPDATE_CHECK
+        if install_cmd is not None and not custom_repositories_configured:
+            plan = apt_get.exec(
+                cmd=["--simulate", *install_cmd], timeout=timeout, quiet=True
+            )
+            if plan.returncode == 0:
+                return
+
+        # Opaque native installers such as Puppeteer don't expose a package
+        # plan. Update their configured lists before they call apt, rather
+        # than inferring completeness from files left by other installs.
+        assert apt_get.loaded_abspath
+        result = self.exec(
+            bin_name=apt_get.loaded_abspath, cmd=["update", "-qq"], timeout=timeout
+        )
+        if result.returncode != 0:
+            self._raise_proc_error("update", "package indexes", result)
+        _LAST_UPDATE_CHECK = time.time()
+
     def setup_PATH(self, no_cache: bool = False) -> None:
         """Populate PATH on first use from dpkg-discovered package runtime bin dirs, not from apt-get itself."""
         if sys.platform != "linux":
@@ -475,14 +502,10 @@ class AptProvider(BinProvider):
         no_cache: bool = False,
         timeout: int | None = None,
     ) -> str:
-        global _LAST_UPDATE_CHECK
-
         install_args = install_args or self.get_install_args(bin_name)
 
-        installer_bin = self.INSTALLER_BINARY(
-            no_cache=no_cache,
-            install=True,
-        ).loaded_abspath
+        apt_get = self.INSTALLER_BINARY(no_cache=no_cache, install=True)
+        installer_bin = apt_get.loaded_abspath
         dpkg_binary = EnvProvider().load("dpkg")
         dpkg_abspath = (
             dpkg_binary.loaded_abspath
@@ -500,46 +523,20 @@ class AptProvider(BinProvider):
             custom_repositories_configured = self.setup_apt_repositories(
                 no_cache=no_cache,
             )
-            should_update_apt_cache = self.should_update_apt_cache(
+            install_cmd = [
+                "install",
+                "-y",
+                "-q",
+                "--no-install-recommends",
+                *install_args,
+            ]
+            self.refresh_apt_cache(
+                apt_get,
                 custom_repositories_configured=custom_repositories_configured,
-            )
-            if custom_repositories_configured and should_update_apt_cache:
-                self.exec(
-                    bin_name=installer_bin,
-                    cmd=["update", "-qq"],
-                    timeout=timeout,
-                )
-                _LAST_UPDATE_CHECK = time.time()
-
-            proc = self.exec(
-                bin_name=installer_bin,
-                # Keep acquisition diagnostics in TimeoutExpired output; -qq
-                # hides the package/URI until unpacking starts.
-                cmd=["install", "-y", "-q", "--no-install-recommends", *install_args],
+                install_cmd=install_cmd,
                 timeout=timeout,
             )
-            if (
-                proc.returncode != 0
-                and should_update_apt_cache
-                and not custom_repositories_configured
-            ):
-                self.exec(
-                    bin_name=installer_bin,
-                    cmd=["update", "-qq"],
-                    timeout=timeout,
-                )
-                _LAST_UPDATE_CHECK = time.time()
-                proc = self.exec(
-                    bin_name=installer_bin,
-                    cmd=[
-                        "install",
-                        "-y",
-                        "-q",
-                        "--no-install-recommends",
-                        *install_args,
-                    ],
-                    timeout=timeout,
-                )
+            proc = self.exec(bin_name=installer_bin, cmd=install_cmd, timeout=timeout)
         if proc.returncode != 0:
             self._raise_proc_error("install", install_args, proc)
         return (

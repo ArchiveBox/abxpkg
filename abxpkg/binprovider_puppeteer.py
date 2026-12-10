@@ -1034,15 +1034,12 @@ class PuppeteerProvider(BinProvider):
             self._cleanup_interrupted_browser_install(browser_name),
             apt.apt_lock() if apt is not None else nullcontext(),
         ):
-            if apt is not None and not apt.apt_lists_recent():
+            if apt is not None:
                 assert apt_binary and apt_binary.loaded_abspath
-                update = apt.exec(
-                    bin_name=apt_binary.loaded_abspath,
-                    cmd=["update", "-qq"],
+                apt.refresh_apt_cache(
+                    apt_binary,
                     timeout=timeout if timeout is not None else self.install_timeout,
                 )
-                if update.returncode != 0:
-                    apt._raise_proc_error("update", "package indexes", update)
             self._install_chromium_system_deps(
                 installer_bin,
                 normalized_install_args,
