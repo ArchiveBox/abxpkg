@@ -106,7 +106,7 @@ jobs:
       if: steps.gate.outputs.run_tests == 'true'
       env:
         CI_TEST_PLATFORM: ${{ steps.gate.outputs.platform }}
-        UGNAS_CI_MAX_JOBS: ${{ vars.UGNAS_CI_MAX_JOBS || 3 }}
+        LOCAL_CI_ONLINE_RUNNERS: ${{ steps.runner.outputs.online-runners || 0 }}
       run: |
         uv run --no-project python .github/test_ci_test_matrix.py
         uv run --no-project python .github/ci_test_matrix.py >> "$GITHUB_OUTPUT"
@@ -119,7 +119,7 @@ jobs:
     name: ${{ matrix.test.os_name }} py${{ matrix.test.python_version }} ${{ matrix.test.name }}
     needs: discover-tests
     if: needs.discover-tests.outputs.run_tests == 'true'
-    runs-on: ${{ matrix.test.ugnas && fromJSON(needs.discover-tests.outputs.runner) || matrix.test.os }}
+    runs-on: ${{ matrix.test.local && fromJSON(needs.discover-tests.outputs.runner) || matrix.test.os }}
     timeout-minutes: 20
     strategy:
       fail-fast: false
@@ -179,7 +179,7 @@ jobs:
     - name: Run discovered test file
       env:
         TEST_PATH: ${{ matrix.test.path }}
-        TEST_WORKERS: ${{ matrix.test.name == 'cli' && !matrix.test.ugnas && matrix.test.os_name == 'linux' && 4 || 0 }}
+        TEST_WORKERS: ${{ matrix.test.name == 'cli' && !matrix.test.local && matrix.test.os_name == 'linux' && 4 || 0 }}
       run: |
         if [[ -r "${CURL_CA_BUNDLE:-}" && -z "${HOMEBREW_CURLRC:-}" ]]; then
           # Portable Ruby is downloaded by Homebrew's own curl invocation.

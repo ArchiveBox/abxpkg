@@ -84,7 +84,7 @@ def build_matrix(test_paths: list[Path]) -> list[dict[str, object]]:
                 "name": test_path.stem.removeprefix("test_"),
                 "path": str(test_path),
                 **target,
-                "ugnas": False,
+                "local": False,
             },
         )
 
@@ -113,19 +113,38 @@ def build_matrix(test_paths: list[Path]) -> list[dict[str, object]]:
     if used_targets != expected_targets:
         raise SystemExit("Ordinary tests must cover every supported OS/Python target")
 
-    # Run long files first; shorter files fill the bounded NAS pool in waves.
-    # Estimates are measured test-step seconds, not cached test outcomes.
-    matrix.sort(key=lambda entry: durations.get(entry["path"], 60), reverse=True)
-    eligible = [
-        entry
-        for entry in reversed(matrix)
-        if entry["os_name"] == "linux"
-        and "# ci-runner: hosted"
-        not in Path(str(entry["path"])).read_text().splitlines()[:5]
-    ]
-    capacity = max(0, int(os.environ.get("UGNAS_CI_MAX_JOBS", "3")))
-    for entry in eligible[:capacity]:
-        entry["ugnas"] = True
+    def test_seconds(entry):
+        return durations.get(entry["path"], 60)
+
+    matrix.sort(key=test_seconds, reverse=True)
+    eligible = []
+    for entry in reversed(matrix):
+        if entry["os_name"] != "linux":
+            continue
+        text = Path(str(entry["path"])).read_text(encoding="utf-8")
+        if "# ci-runner: hosted" not in text.splitlines()[
+            :5
+        ] and not PRIVILEGED_MARKER.search(text):
+            eligible.append(entry)
+    slots = min(len(eligible), int(os.environ.get("LOCAL_CI_ONLINE_RUNNERS", "0")))
+    if slots > 0:
+        hosted_deadline = max(
+            (test_seconds(entry) for entry in eligible if entry["path"] in durations),
+            default=0,
+        )
+        local_seconds = 0
+        # Test estimates exclude setup and teardown, which cost up to 57
+        # seconds on the local jobs in run 48664314922.
+        for index, entry in enumerate(eligible):
+            cost = test_seconds(entry) + 57
+            # Beyond the first wave, the last job can wait for previous work
+            # across all slots regardless of GitHub's assignment order.
+            if cost > hosted_deadline or (
+                index >= slots and local_seconds > slots * (hosted_deadline - cost)
+            ):
+                break
+            entry["local"] = True
+            local_seconds += cost
     return matrix
 
 

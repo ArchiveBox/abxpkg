@@ -23,9 +23,10 @@ class MatrixTests(unittest.TestCase):
             )
         ]
         previous_mac = {str(path.relative_to(root)) for path in ordinary[1::2]}
+        durations = json.loads((root / ".github/ci_test_durations.json").read_text())
         for platform in ("linux", "macos"):
-            for capacity in (0, 3, 12):
-                with self.subTest(platform=platform, capacity=capacity):
+            for online_runners in (0, 1, 4, 5, 12):
+                with self.subTest(platform=platform, online_runners=online_runners):
                     result = subprocess.run(
                         [
                             "uv",
@@ -38,7 +39,7 @@ class MatrixTests(unittest.TestCase):
                         env={
                             **os.environ,
                             "CI_TEST_PLATFORM": platform,
-                            "UGNAS_CI_MAX_JOBS": str(capacity),
+                            "LOCAL_CI_ONLINE_RUNNERS": str(online_runners),
                         },
                         text=True,
                         capture_output=True,
@@ -61,12 +62,30 @@ class MatrixTests(unittest.TestCase):
                         {entry["python_version"] for entry in matrix},
                         {"3.12", "3.13", "3.14"},
                     )
-                    nas = [entry for entry in matrix if entry["ugnas"]]
-                    self.assertEqual(len(nas), capacity if platform == "linux" else 0)
-                    for entry in nas:
+                    local = [entry for entry in matrix if entry["local"]]
+                    if platform == "macos" or not online_runners:
+                        self.assertFalse(local)
+                        continue
+                    self.assertTrue(local)
+                    for entry in local:
                         source = (root / entry["path"]).read_text()
                         self.assertNotIn("# ci-runner: hosted", source.splitlines()[:5])
-                        self.assertNotIn("@pytest.mark.docker_required", source)
+                        self.assertIn(root / entry["path"], ordinary)
+                    known_hosted = [
+                        durations[entry["path"]]
+                        for entry in matrix
+                        if not entry["local"]
+                        and entry["path"] in durations
+                        and root / entry["path"] in ordinary
+                    ]
+                    costs = [durations.get(entry["path"], 60) + 57 for entry in local]
+                    longest = max(costs)
+                    self.assertLessEqual(longest, max(known_hosted))
+                    if len(local) > online_runners:
+                        self.assertLessEqual(
+                            longest + (sum(costs) - longest) / online_runners,
+                            max(known_hosted),
+                        )
 
 
 if __name__ == "__main__":
