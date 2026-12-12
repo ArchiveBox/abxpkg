@@ -154,7 +154,6 @@ class TestMachine:
         version_args: tuple[str, ...] = ("--version",),
         assert_version_command: bool = False,
         expected_version: SemVer | None = None,
-        expected_bin_dir: Path | None = None,
     ) -> None:
         assert loaded is not None
         assert loaded.is_valid
@@ -191,7 +190,9 @@ class TestMachine:
         )
         assert loaded.loaded_mtime == loaded.loaded_abspath.resolve().stat().st_mtime_ns
         assert loaded.loaded_euid == loaded.loaded_abspath.resolve().stat().st_uid
-        managed_bin_dir = expected_bin_dir or provider.bin_dir
+        managed_bin_dir = provider.bin_dir
+        if isinstance(provider, PnpmProvider) and loaded.name == provider.INSTALLER_BIN:
+            managed_bin_dir = provider._installer_provider_root() / "bin"
         if managed_bin_dir is not None and not (
             provider.name == "env" and loaded.name in {"python", "python3"}
         ):

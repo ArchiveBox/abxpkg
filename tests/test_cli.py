@@ -249,7 +249,6 @@ def test_env_deps_from_projects_managed_pnpm_before_export(tmp_path, test_machin
     test_machine.assert_shallow_binary_loaded(
         loaded_projection,
         assert_version_command=True,
-        expected_bin_dir=lib_dir / "pnpm" / "bin",
     )
 
     version = _run_abxpkg_cli(
@@ -5682,16 +5681,11 @@ def test_run_script_deps_from_uses_real_node_python_and_puppeteer(tmp_path):
                 "required_binaries": [
                     {
                         "name": "{NODE_BINARY}",
-                        "binproviders": "env,npm,apt,brew",
+                        "binproviders": "env,node,apt,brew",
                         "min_version": "22.12.0",
                         "overrides": {
-                            "npm": {
-                                "install_root": "{ABXPKG_LIB_DIR}/npm/packages/node",
-                                "install_args": ["node@22.23.1"],
-                                "postinstall_scripts": True,
-                            },
                             "apt": {
-                                "install_args": ["nodejs", "npm"],
+                                "install_args": ["nodejs"],
                             },
                             "brew": {
                                 "install_args": ["node"],
@@ -5792,15 +5786,10 @@ def test_run_script_deps_from_uses_real_node_python_and_puppeteer(tmp_path):
         requests = (
             BinaryRequestEvent(
                 name="node",
-                binproviders="env,npm,apt,brew",
+                binproviders="env,node,apt,brew",
                 min_version="22.12.0",
                 overrides={
-                    "npm": {
-                        "install_root": str(lib / "npm" / "packages" / "node"),
-                        "install_args": ["node@22.23.1"],
-                        "postinstall_scripts": True,
-                    },
-                    "apt": {"install_args": ["nodejs", "npm"]},
+                    "apt": {"install_args": ["nodejs"]},
                     "brew": {"install_args": ["node"]},
                 },
             ),
@@ -5896,24 +5885,53 @@ def test_run_script_deps_from_uses_real_node_python_and_puppeteer(tmp_path):
     assert str(node_modules_dir / ".bin") in payload["path"].split(os.pathsep)
     assert (node_modules_dir / "puppeteer" / "package.json").is_file()
 
-    alternate_npm_dir = tmp_path / "alternate-npm"
-    alternate_npm_dir.mkdir()
-    alternate_npm = alternate_npm_dir / "npm"
-    alternate_npm.symlink_to(
-        shutil.which("npm") or shutil.which("env") or "/usr/bin/env",
-    )
-    changed_provider_env = _run_cli(
+    changed_npm_env = _run_cli(
         script,
         env_overrides={
             **script_env,
-            "NPM_BINARY": str(alternate_npm),
+            "NPM_BINARY": str(tmp_path / "unused-npm"),
             "PYTHONPROFILEIMPORTTIME": "1",
         },
         timeout=60,
     )
+    assert changed_npm_env.returncode == 0, changed_npm_env.stderr
+    assert "rich_click" not in changed_npm_env.stderr
+    npm_payload = json.loads(changed_npm_env.stdout.strip().splitlines()[-1])
+    npm_payload.pop("startedAtMs")
+    assert npm_payload == payload
 
-    assert changed_provider_env.returncode == 0, changed_provider_env.stderr
-    assert "rich_click" in changed_provider_env.stderr
+    pnpm = PnpmProvider(install_root=install_root).INSTALLER_BINARY()
+    assert pnpm.loaded_abspath is not None
+    changed_pnpm_env = _run_cli(
+        script,
+        env_overrides={
+            **script_env,
+            "PNPM_BINARY": str(pnpm.loaded_abspath),
+            "PYTHONPROFILEIMPORTTIME": "1",
+        },
+        timeout=60,
+    )
+    assert changed_pnpm_env.returncode == 0, changed_pnpm_env.stderr
+    assert "rich_click" in changed_pnpm_env.stderr
+    pnpm_payload = json.loads(changed_pnpm_env.stdout.strip().splitlines()[-1])
+    pnpm_payload.pop("startedAtMs")
+    # Changing the installer can change its bin directory on PATH. The
+    # hook must still see the same Node, Python and Puppeteer environment.
+    path_entries = pnpm_payload.pop("path").split(os.pathsep)
+    assert str(lib / "env" / "bin") in path_entries
+    assert str(node_modules_dir / ".bin") in path_entries
+    assert str(lib / "bin") not in path_entries
+    assert (
+        Path(pnpm_payload.pop("nodeBinary")).resolve()
+        == Path(
+            payload["nodeBinary"],
+        ).resolve()
+    )
+    assert pnpm_payload == {
+        key: value
+        for key, value in payload.items()
+        if key not in ("path", "nodeBinary")
+    }
 
 
 def test_run_script_node_playwright_chromium_end_to_end(abx_e2e_lib, tmp_path):
