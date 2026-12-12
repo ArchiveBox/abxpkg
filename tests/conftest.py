@@ -965,15 +965,31 @@ def _yarn_provider_for_kind(kind: str, **kwargs) -> YarnProvider:
         ), "yarn-berry must resolve to a Yarn 2+ installer"
         return provider
 
-    provider = YarnProvider(PATH=current_path, **kwargs)
-    installer = provider.INSTALLER_BINARY()
-    version = installer.loaded_version
+    yarn_install_root = kwargs.get("install_root")
+    assert isinstance(yarn_install_root, Path)
+    classic = Binary(
+        name="yarn",
+        binproviders=[
+            NpmProvider(install_root=yarn_install_root.parent / "npm-yarn-classic"),
+        ],
+    ).install()
+    assert classic.loaded_abspath is not None
+    version = classic.loaded_version
     assert (
         version is not None
         and version_threshold is not None
-        and (version < version_threshold)
-    ), "ambient yarn on PATH must resolve to Yarn 1.x for classic coverage"
-    return provider
+        and version < version_threshold
+    ), "the yarn package must resolve to Yarn 1.x for classic coverage"
+    # The host or shared managed npm prefix can have Yarn Berry.
+    candidate_path = os.pathsep.join(
+        dict.fromkeys(
+            [
+                str(classic.loaded_abspath.parent),
+                *filter(None, current_path.split(os.pathsep)),
+            ],
+        ),
+    )
+    return YarnProvider(PATH=candidate_path, **kwargs)
 
 
 def _berry_provider(**kwargs) -> YarnProvider:
