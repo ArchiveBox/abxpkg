@@ -183,6 +183,45 @@ class TestBinProvider:
         ]
         assert not subprocess_calls
 
+    def test_exec_preserves_caller_home_without_changing_identity(self, tmp_path):
+        import pwd
+
+        identity = pwd.getpwuid(os.geteuid())
+        result = EnvProvider(euid=identity.pw_uid).exec(
+            "/usr/bin/env",
+            env={
+                **os.environ,
+                "HOME": str(tmp_path),
+                "USER": "caller",
+                "LOGNAME": "caller",
+            },
+            quiet=True,
+        )
+
+        assert result.returncode == 0, result.stderr
+        assert f"HOME={tmp_path}" in result.stdout.splitlines()
+        assert f"USER={identity.pw_name}" in result.stdout.splitlines()
+        assert f"LOGNAME={identity.pw_name}" in result.stdout.splitlines()
+
+    def test_exec_home_rejects_a_home_from_before_elevation(
+        self,
+        tmp_path,
+        monkeypatch,
+    ):
+        from abxpkg.config import _exec_home
+
+        for getter in ("getuid", "geteuid", "getgid", "getegid"):
+            monkeypatch.setattr(os, getter, lambda: 0)
+        home = str(tmp_path)
+        monkeypatch.setenv("SUDO_UID", "65534")
+
+        assert _exec_home("/root", 0, 0, {"HOME": home}) == "/root"
+        assert _exec_home("/root", 0, 0, {"HOME": home, "SUDO_UID": ""}) == "/root"
+
+        monkeypatch.delenv("SUDO_UID")
+        assert _exec_home("/root", 0, 0, {"HOME": home, "SUDO_UID": "65534"}) == "/root"
+        assert _exec_home("/root", 0, 0, {"HOME": home}) == home
+
     def test_exec_preserves_package_transport_environment(self, tmp_path):
         can_sudo = (
             os.geteuid() != 0

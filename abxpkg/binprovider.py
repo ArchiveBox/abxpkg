@@ -106,6 +106,7 @@ from .exceptions import (
     BinProviderUpdateError,
 )
 from .config import (
+    _exec_home,
     _fingerprints_match,
     apply_exec_env,
     build_exec_env,
@@ -115,6 +116,23 @@ from .config import (
 )
 
 logger = get_logger(__name__)
+
+
+def _exec_user_env(
+    identity: pwd.struct_passwd,
+    source_env: Mapping[str, str],
+) -> dict[str, str]:
+    return {
+        "HOME": _exec_home(
+            identity.pw_dir,
+            identity.pw_uid,
+            identity.pw_gid,
+            source_env,
+        ),
+        "LOGNAME": identity.pw_name,
+        "USER": identity.pw_name,
+    }
+
 
 ################## GLOBALS ##########################################
 
@@ -1588,15 +1606,13 @@ class BinProvider(BaseModel):
         # It exports configuration in the caller's environment, without a UID
         # transition or changing HOME to an executable owner's account.
         managed_env_keys = {"PATH"}
-        if exec_provider is not None:
-            target_pw_record = exec_provider.get_pw_record(exec_provider.EUID)
-            final_env.update(
-                {
-                    "HOME": target_pw_record.pw_dir,
-                    "LOGNAME": target_pw_record.pw_name,
-                    "USER": target_pw_record.pw_name,
-                },
-            )
+        target_pw_record = (
+            exec_provider.get_pw_record(exec_provider.EUID) if exec_provider else None
+        )
+        if target_pw_record is not None:
+            # Store the account home, not the caller's temporary HOME. Warm
+            # hook plans can be reused by subsequent callers with a different HOME.
+            final_env.update(_exec_user_env(target_pw_record, {}))
             managed_env_keys.update({"HOME", "LOGNAME", "USER"})
         for provider in resolved_runtime_providers:
             managed_env_keys.update(provider.ENV)
@@ -1710,7 +1726,12 @@ class BinProvider(BaseModel):
                     fingerprint["mtime_ns"] // 1_000_000_000 * 1_000_000_000
                 )
         return {
-            "version": 7,
+            "version": 8 if target_pw_record is not None else 7,
+            **(
+                {"egid": target_pw_record.pw_gid}
+                if target_pw_record is not None
+                else {}
+            ),
             "script": plan_key is not None,
             "run_context": run_context,
             "abspath": str(exec_abspath) if exec_abspath is not None else None,
@@ -3018,19 +3039,14 @@ class BinProvider(BaseModel):
         run_as_uid = target_pw_record.pw_uid
         run_as_gid = target_pw_record.pw_gid
 
-        def _env_for_identity(
-            identity: Any,
-            *,
-            source_env: dict[str, str],
-        ) -> dict[str, str]:
-            env = source_env.copy()
-            env["HOME"] = identity.pw_dir
-            env["LOGNAME"] = identity.pw_name
-            env["USER"] = identity.pw_name
-            return env
-
-        sudo_env = _env_for_identity(target_pw_record, source_env=base_env)
-        fallback_env = _env_for_identity(current_pw_record, source_env=base_env)
+        sudo_env = {**base_env, **_exec_user_env(target_pw_record, base_env)}
+        fallback_env = {
+            **base_env,
+            **_exec_user_env(
+                current_pw_record,
+                base_env if run_as_uid == current_euid else {},
+            ),
+        }
 
         def drop_privileges():
             try:

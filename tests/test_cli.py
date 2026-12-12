@@ -1087,6 +1087,52 @@ def test_install_and_update_prepare_the_shared_exec_cache(tmp_path):
         assert "pydantic" not in run.stderr
 
 
+def test_run_script_preserves_caller_home_on_cold_and_warm_paths(tmp_path):
+    import pwd
+
+    script = tmp_path / "show_home.py"
+    script.write_text(
+        "# /// script\n# ///\n"
+        "import json, os\n"
+        "print(json.dumps([os.environ['HOME'], os.environ['USER'], os.environ['LOGNAME']]))\n",
+    )
+    env = {
+        "HOME": str(tmp_path),
+        "USER": "caller",
+        "LOGNAME": "caller",
+        "PYTHONPROFILEIMPORTTIME": "1",
+    }
+    args = (
+        f"--lib={tmp_path / 'lib'}",
+        "--binproviders=env",
+        "run",
+        "--script",
+        "python3",
+        str(script),
+    )
+    user = pwd.getpwuid(os.geteuid()).pw_name
+    cold = _run_abxpkg_cli(*args, env_overrides=env)
+    warm = _run_abxpkg_cli(*args, env_overrides=env)
+    next_home = tmp_path / "next-home"
+    next_home.mkdir()
+    next_caller = _run_abxpkg_cli(
+        *args,
+        env_overrides={**env, "HOME": str(next_home)},
+    )
+
+    assert cold.returncode == warm.returncode == 0, (cold.stderr, warm.stderr)
+    assert (
+        json.loads(cold.stdout)
+        == json.loads(warm.stdout)
+        == [str(tmp_path), user, user]
+    )
+    assert "rich_click" in cold.stderr
+    assert "rich_click" not in warm.stderr
+    assert next_caller.returncode == 0, next_caller.stderr
+    assert json.loads(next_caller.stdout) == [str(next_home), user, user]
+    assert "rich_click" not in next_caller.stderr
+
+
 def test_warm_run_uses_cached_exec_plan_without_loading_cli_frameworks(tmp_path):
     args = (
         f"--lib={tmp_path}",
@@ -1107,7 +1153,7 @@ def test_warm_run_uses_cached_exec_plan_without_loading_cli_frameworks(tmp_path)
         for record in records
         if record.get("exec_plan")
     ]
-    assert {plan["version"] for plan in exec_plans} == {7}
+    assert {plan["version"] for plan in exec_plans} == {8}
 
     second = _run_abxpkg_cli(
         *args,

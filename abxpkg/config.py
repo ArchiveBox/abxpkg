@@ -885,6 +885,33 @@ def _find_executable(name: str, path: str) -> str | None:
     )
 
 
+def _exec_home(
+    account_home: str,
+    uid: int,
+    gid: int,
+    caller_env: Mapping[str, str],
+) -> str:
+    # A caller can isolate application state with HOME when no identity changes.
+    # An already-elevated sudo process can have matching root IDs while still
+    # carrying an earlier user's HOME. Honor provenance even if caller_env
+    # omits SUDO_UID for the child.
+    home = caller_env.get("HOME", "")
+    if (
+        os.path.isabs(home)
+        and uid == os.getuid() == os.geteuid()
+        and gid == os.getgid() == os.getegid()
+        and (
+            uid != 0
+            or all(
+                env.get("SUDO_UID") in (None, "", "0")
+                for env in (os.environ, caller_env)
+            )
+        )
+    ):
+        return home
+    return account_home
+
+
 def _validated_cached_plan(
     raw_plan: object,
     run_context: str,
@@ -903,7 +930,11 @@ def _validated_cached_plan(
     environment_only = exec_plan.get("abspath") is None
     realpaths: dict[str, str] = {}
     if (
-        exec_plan.get("version") != 7
+        exec_plan.get("version") != (7 if environment_only else 8)
+        or (
+            not environment_only
+            and not (exec_plan.get("egid") == os.getgid() == os.getegid())
+        )
         or exec_plan.get("run_context") != run_context
         or exec_plan.get("euid") != os.geteuid()
         or not _fingerprints_match(
@@ -969,6 +1000,15 @@ def _validated_cached_plan(
     final_env = dict(current_env)
     final_env.update(typed_env)
     if not environment_only:
+        account_home = typed_env.get("HOME")
+        if account_home is None:
+            return None
+        final_env["HOME"] = _exec_home(
+            account_home,
+            os.geteuid(),
+            os.getegid(),
+            current_env,
+        )
         final_env["PWD"] = os.getcwd() if cwd is None else cwd
     for raw_resolution in resolutions:
         if not isinstance(raw_resolution, dict):
