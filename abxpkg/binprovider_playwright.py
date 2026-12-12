@@ -6,8 +6,7 @@ import os
 import shlex
 import shutil
 import sys
-import platform
-from contextlib import nullcontext
+import time
 from pathlib import Path
 from typing import ClassVar
 from collections.abc import Iterable
@@ -58,12 +57,9 @@ class PlaywrightProvider(BinProvider):
     returns the resolved ``executablePath()`` directly without
     creating any install_root/bin_dir symlinks.
 
-    ``--with-deps`` installs system packages and requires root on
-    Linux, so ``euid`` defaults to ``0``: the base ``BinProvider.exec``
-    machinery routes every subprocess through ``sudo -n -- ...`` first
-    on non-root hosts, falls back to running without sudo if that
-    fails, and merges both stderr outputs if both attempts fail. On
-    root hosts it just runs directly.
+    On Linux, ``--with-deps`` authorizes an elevated system-dependency
+    install. The browser itself is installed as the provider user so its
+    cache remains writable by that user.
     """
 
     name: BinProviderName = "playwright"
@@ -89,10 +85,6 @@ class PlaywrightProvider(BinProvider):
     # stable browser shims under ``<install_root>/bin``; global mode leaves it unset.
     bin_dir: Path | None = None
 
-    # Only Linux needs the sudo-first execution path for
-    # ``playwright install --with-deps``. On macOS and elsewhere,
-    # run as the normal user by default.
-    euid: int | None = 0 if platform.system().lower() == "linux" else None
     install_timeout: int = Field(
         default_factory=lambda: int(
             os.environ.get(
@@ -281,10 +273,8 @@ class PlaywrightProvider(BinProvider):
         should_log_command: bool = True,
         **kwargs,
     ):
-        # ``euid=0`` routes every subprocess through the base class's
-        # ``sudo -n -- ...`` fallback on non-root hosts so
-        # ``--with-deps`` can apt-get install browser system libs.
-        # ``sudo`` strips most env vars by default (``env_reset`` in
+        # Elevated dependency installs and explicit provider identities can
+        # go through sudo, which strips most env vars by default (``env_reset`` in
         # sudoers), so simply setting ``env["PLAYWRIGHT_BROWSERS_PATH"]``
         # would be silently dropped before reaching the child. Wrap the
         # whole command with the abxpkg-resolved ``env KEY=VAL <cmd>`` instead:
@@ -703,7 +693,7 @@ class PlaywrightProvider(BinProvider):
             install=True,
         ).loaded_abspath
         assert installer_bin
-        install_cmd = ["install", *merged_args]
+        cli_args = []
         pnpm_install_root = self._pnpm_install_root()
         if pnpm_install_root is not None:
             cli_script = pnpm_install_root / "node_modules" / "playwright" / "cli.js"
@@ -714,59 +704,42 @@ class PlaywrightProvider(BinProvider):
                 if node is None or node.loaded_abspath is None:
                     raise BinProviderUnavailableError(self.__class__.__name__, "node")
                 installer_bin = node.loaded_abspath
-                install_cmd.insert(0, str(cli_script))
+                cli_args.append(str(cli_script))
 
-        from .binprovider_apt import AptProvider
+        dependency_output = ""
+        browser_timeout = float(effective_timeout)
+        if sys.platform == "linux" and "--with-deps" in merged_args:
+            from .binprovider_apt import AptProvider
 
-        # Independent browser roots still share the host's APT database.
-        # Playwright's --with-deps runs apt-get itself, bypassing AptProvider's
-        # normal serialization. Cold parallel installs otherwise race on APT's
-        # locks and fail (or fall through to another slow browser installer).
-        # Resolve the installer first so its own dependencies cannot reenter
-        # the APT lock while we hold it.
-        apt_lock = (
-            AptProvider().apt_lock()
-            if sys.platform == "linux" and "--with-deps" in merged_args
-            else nullcontext()
+            # APT shares a host database; browser downloads do not. Crossing
+            # both operations into sudo leaves a root-owned browser cache
+            # even if Playwright fails before it can finish the installation.
+            deps_provider = self.get_provider_with_overrides(euid=0)
+            deps_args = [
+                arg
+                for arg in merged_args
+                if not arg.startswith("-") or arg == "--dry-run"
+            ]
+            with AptProvider().apt_lock():
+                deadline = time.monotonic() + effective_timeout
+                deps = deps_provider.exec(
+                    bin_name=installer_bin,
+                    cmd=[*cli_args, "install-deps", *deps_args],
+                    timeout=effective_timeout,
+                )
+            if deps.returncode != 0:
+                self._raise_proc_error("install", bin_name, deps)
+            dependency_output = format_subprocess_output(deps.stdout, deps.stderr)
+            browser_timeout = max(0.0, deadline - time.monotonic())
+            merged_args = [arg for arg in merged_args if arg != "--with-deps"]
+
+        proc = self.exec(
+            bin_name=installer_bin,
+            cmd=[*cli_args, "install", *merged_args],
+            timeout=browser_timeout,
         )
-        with apt_lock:
-            proc = self.exec(
-                bin_name=installer_bin,
-                cmd=install_cmd,
-                timeout=effective_timeout,
-            )
         if proc.returncode != 0:
             self._raise_proc_error("install", bin_name, proc)
-
-        # When ``playwright install --with-deps`` runs through the
-        # base ``BinProvider.exec`` sudo path on a non-root host, the
-        # downloaded browser tree ends up owned by root. Hand it back
-        # to the calling effective user so subsequent file operations (notably
-        # ``tempfile.TemporaryDirectory`` cleanup in tests) don't hit
-        # ``PermissionError``. The chown itself routes through the
-        # same euid=0 → sudo path, so it gets root permission for
-        # free. No-op when we're already root or there is no install_root.
-        if (
-            self.install_root is not None
-            and self.install_root.is_dir()
-            and os.geteuid() != 0
-        ):
-            chown_provider = EnvProvider().get_provider_with_overrides(
-                overrides={"chown": {"version": SemVer.parse("1.0.0")}},
-            )
-            chown = chown_provider.load("chown", no_cache=True)
-            if not chown or not chown.loaded_abspath:
-                raise RuntimeError("EnvProvider could not resolve chown")
-            self.exec(
-                bin_name=chown.loaded_abspath,
-                cmd=[
-                    "-R",
-                    # ArchiveBox can retain ruid=0 while running as its service user.
-                    f"{os.geteuid()}:{os.getegid()}",
-                    str(self.install_root),
-                ],
-                quiet=True,
-            )
 
         resolved = self._playwright_browser_path(browser_name, no_cache=no_cache)
         if not resolved or not resolved.exists():
@@ -776,7 +749,8 @@ class PlaywrightProvider(BinProvider):
             )
         if self.bin_dir is not None:
             self._refresh_symlink(bin_name, resolved)
-        return format_subprocess_output(proc.stdout, proc.stderr)
+        browser_output = format_subprocess_output(proc.stdout, proc.stderr)
+        return "\n".join(filter(None, (dependency_output, browser_output)))
 
     @remap_kwargs({"packages": "install_args"})
     def default_update_handler(
