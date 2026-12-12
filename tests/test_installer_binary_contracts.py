@@ -166,7 +166,7 @@ class TestInstallerBinaryContracts:
         if abspath.resolve().is_relative_to(
             provider._installer_provider_root().resolve(),
         ):
-            assert installer.loaded_binprovider.name == "npm"
+            assert installer.loaded_binprovider.name == "pnpm"
         else:
             assert installer.loaded_binprovider.name == "env"
 

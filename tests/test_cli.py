@@ -196,7 +196,6 @@ def test_env_deps_from_honors_dependency_binproviders(tmp_path):
 
 def test_env_deps_from_projects_managed_pnpm_before_export(tmp_path, test_machine):
     lib_dir = tmp_path / "lib"
-    package_root = lib_dir / "npm" / "packages" / "pnpm"
     config_path = tmp_path / "config.json"
     config_path.write_text(
         json.dumps(
@@ -205,15 +204,9 @@ def test_env_deps_from_projects_managed_pnpm_before_export(tmp_path, test_machin
                 "required_binaries": [
                     {
                         "name": "{CI_PNPM_BIN}",
-                        "binproviders": ["npm"],
+                        "binproviders": ["pnpm"],
                         "min_version": "10.19.0",
                         "min_release_age": 0,
-                        "overrides": {
-                            "npm": {
-                                "install_root": str(package_root),
-                                "install_args": ["pnpm@10.19.0"],
-                            },
-                        },
                     },
                 ],
             },
@@ -226,6 +219,7 @@ def test_env_deps_from_projects_managed_pnpm_before_export(tmp_path, test_machin
         "--install",
         "--json",
         f"--deps-from={config_path}:required_binaries",
+        env_overrides={"PATH": "/usr/bin:/bin"},
         timeout=120,
     )
 
@@ -234,7 +228,7 @@ def test_env_deps_from_projects_managed_pnpm_before_export(tmp_path, test_machin
     projected = lib_dir / "env" / "bin" / "pnpm"
     assert Path(payload["CI_PNPM_BIN"]) == projected
     assert projected.is_symlink()
-    assert projected.resolve().is_relative_to(package_root / "node_modules" / "pnpm")
+    assert projected.resolve() == lib_dir / "pnpm" / "bin" / "pnpm"
     assert payload["PATH"].split(os.pathsep)[0] == str(projected.parent)
     projection_records = [
         record
@@ -243,7 +237,7 @@ def test_env_deps_from_projects_managed_pnpm_before_export(tmp_path, test_machin
     ]
     assert len(projection_records) == 1
     assert projection_records[0]["provider_name"] == "env"
-    assert projection_records[0]["resolved_provider_name"] == "npm"
+    assert projection_records[0]["resolved_provider_name"] == "pnpm"
     loaded_projection = EnvProvider(install_root=lib_dir / "env").load(
         "pnpm",
         no_cache=True,
@@ -251,10 +245,11 @@ def test_env_deps_from_projects_managed_pnpm_before_export(tmp_path, test_machin
     assert loaded_projection is not None
     assert loaded_projection.loaded_abspath == projected
     assert loaded_projection.loaded_binprovider is not None
-    assert loaded_projection.loaded_binprovider.name == "npm"
+    assert loaded_projection.loaded_binprovider.name == "pnpm"
     test_machine.assert_shallow_binary_loaded(
         loaded_projection,
         assert_version_command=True,
+        expected_bin_dir=lib_dir / "pnpm" / "bin",
     )
 
     version = _run_abxpkg_cli(
@@ -284,7 +279,7 @@ def test_env_deps_from_projects_managed_pnpm_before_export(tmp_path, test_machin
         record["provider_name"] == "env" for record in refreshed_projection_records
     )
     assert all(
-        record["resolved_provider_name"] == "npm"
+        record["resolved_provider_name"] == "pnpm"
         for record in refreshed_projection_records
     )
 
@@ -3581,7 +3576,7 @@ def test_installer_provider_chains_are_host_first(provider_name):
                 assert installer_providers.index(preferred_provider) < apt_index
 
 
-def test_cli_bootstraps_native_pnpm_with_its_install_script(tmp_path):
+def test_cli_bootstraps_native_pnpm_without_npm(tmp_path):
     # Force a real managed installation even on developer machines that have
     # pnpm on PATH. The env override applies only to this requested binary.
     result = _run_abxpkg_cli(
@@ -3590,9 +3585,13 @@ def test_cli_bootstraps_native_pnpm_with_its_install_script(tmp_path):
         "--overrides=" + json.dumps({"env": {"abspath": str(tmp_path / "missing")}}),
         "install",
         "pnpm",
+        env_overrides={"PATH": "/usr/bin:/bin"},
     )
     assert result.returncode == 0, result.stdout + result.stderr
-    executable = tmp_path / "lib" / "npm" / "node_modules" / ".bin" / "pnpm"
+    lib = tmp_path / "lib"
+    assert not (lib / "npm").exists()
+    assert not (lib / "node").exists()
+    executable = lib / "pnpm" / "bin" / "pnpm"
     version = subprocess.run(
         [str(executable), "--version"],
         capture_output=True,
@@ -3616,7 +3615,7 @@ def test_installer_bootstrap_preserves_explicit_script_policy(
         postinstall_scripts=postinstall_scripts,
     )
     binary = cli_module.build_binary("pnpm", options, dry_run=False)
-    assert binary.postinstall_scripts is (postinstall_scripts is not False)
+    assert binary.postinstall_scripts is (postinstall_scripts is True)
 
 
 @pytest.mark.parametrize("binary_name", ["go", "brew", "npm"])

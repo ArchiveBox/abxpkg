@@ -145,7 +145,7 @@ class PlaywrightProvider(BinProvider):
         if pnpm_install_root is not None:
             return PnpmProvider(
                 install_root=pnpm_install_root,
-            )._cache_lifecycle_dependency("node", no_cache=no_cache)
+            )._cache_node_runtime(no_cache=no_cache)
 
         return Binary(name="node", binproviders=[EnvProvider()]).load(
             no_cache=no_cache,

@@ -2,9 +2,12 @@
 
 __package__ = "abxpkg"
 
+import hashlib
 import json
 import os
+import platform
 import shlex
+import subprocess
 import sys
 import tempfile
 from collections.abc import Mapping
@@ -37,11 +40,36 @@ from .binprovider import (
     remap_kwargs,
 )
 from .config import load_derived_cache
-from .exceptions import BinaryInstallError, BinaryLoadError, BinProviderInstallError
+from .exceptions import (
+    BinaryInstallError,
+    BinaryLoadError,
+    BinProviderInstallError,
+    BinProviderUnavailableError,
+)
 from .logging import format_subprocess_output
 from .semver import SemVer
 
 USER_CACHE_PATH = user_cache_path("pnpm", "abxpkg")
+
+PNPM_VERSION = "10.19.0"
+PNPM_RELEASE_ASSETS = {
+    ("darwin", "arm64"): (
+        "pnpm-macos-arm64",
+        "41fc22ab28eab1031df380e68b37f98a465a39de81b4830c7411be20df0c6f5f",
+    ),
+    ("darwin", "x86_64"): (
+        "pnpm-macos-x64",
+        "217fef90d723def5f18185cba9801f11907c1fdc3b9cda339314770d69646c8e",
+    ),
+    ("linux", "arm64"): (
+        "pnpm-linuxstatic-arm64",
+        "04dd8bd7cef1c10d56c807d8ad17d14438e03d8f102128ff4f841e16cd17091a",
+    ),
+    ("linux", "x86_64"): (
+        "pnpm-linuxstatic-x64",
+        "b25dab2b6cb0672f8bd1bfa410663147622555ca0d3f52a66d65e27bdc9f8cab",
+    ),
+}
 
 
 class PnpmProvider(BinProvider):
@@ -56,16 +84,14 @@ class PnpmProvider(BinProvider):
     INSTALLER_BIN: BinName = "pnpm"
     INSTALLER_BINPROVIDERS: ClassVar[tuple[BinProviderName, ...] | None] = (
         "env",
-        "npm",
+        "pnpm",
     )
-    # pnpm's npm package prepares its platform-native executable in install.js;
-    # disabling that bootstrap leaves a non-executable placeholder launcher.
-    INSTALLER_POSTINSTALL_SCRIPTS: ClassVar[bool | None] = True
+    INSTALLER_POSTINSTALL_SCRIPTS: ClassVar[bool | None] = False
     FIRST_WRITER_ENV_KEYS: ClassVar[frozenset[str]] = frozenset(
         {"NODE_MODULES_DIR", "NODE_MODULE_DIR"},
     )
     CACHE_CONTEXT_ENV_KEYS: ClassVar[frozenset[str]] = frozenset(
-        {"NPM_BINARY", "PNPM_HOME"},
+        {"PNPM_HOME"},
     )
 
     @classmethod
@@ -263,9 +289,6 @@ class PnpmProvider(BinProvider):
             path_entries.append(pnpm_home)
         if self._INSTALLER_BINARY and self._INSTALLER_BINARY.loaded_abspath:
             path_entries.append(self._INSTALLER_BINARY.loaded_abspath.parent)
-        npm_binary = os.environ.get("NPM_BINARY")
-        if npm_binary and os.path.isabs(npm_binary) and Path(npm_binary).is_file():
-            path_entries.append(Path(npm_binary).parent)
         self.PATH = self._merge_PATH(*path_entries, PATH=self.PATH)
         if managed_lib_dir is not None:
             node_bin_dir = managed_lib_dir / "node" / "bin"
@@ -276,8 +299,7 @@ class PnpmProvider(BinProvider):
         super().setup_PATH(no_cache=no_cache)
 
     def exec_env_providers(self) -> list[BinProvider]:
-        # The package's module directory must win over the npm installation
-        # used to bootstrap pnpm, whether Node is managed or supplied by PATH.
+        # The project's modules must win over libraries bundled with managed Node.
         providers = [
             self,
             *(
@@ -306,6 +328,7 @@ class PnpmProvider(BinProvider):
             installer is not None
             and installer.loaded_abspath == bin_abspath
             and installer.loaded_binprovider is not None
+            and installer.loaded_binprovider.name != self.name
         ):
             return installer.loaded_binprovider._exec_bin_abspath(bin_abspath)
         return super()._exec_bin_abspath(bin_abspath)
@@ -343,42 +366,15 @@ class PnpmProvider(BinProvider):
         env_root = managed_lib_dir / "env"
         return EnvProvider(install_root=env_root, bin_dir=env_root / "bin")
 
-    def _cache_lifecycle_dependency(
-        self,
-        bin_name: BinName,
-        no_cache: bool = False,
-        *,
-        install: bool = False,
-    ):
+    def _cache_node_runtime(self, no_cache: bool = False, *, install: bool = False):
         from . import PROVIDER_CLASS_BY_NAME
 
-        provider_names: tuple[BinProviderName, ...]
-        overrides: BinaryOverrides = {}
-        min_version = None
-        if str(bin_name) == "node":
-            provider_names = ("env", "node", "brew", "apt")
-            min_version = SemVer.parse("22.12.0")
-            overrides = {
-                "apt": {
-                    "install_args": ["nodejs"],
-                },
-                "brew": {
-                    "install_args": ["node"],
-                },
-            }
-        elif str(bin_name) == "npm":
-            provider_names = ("env", "node", "brew", "apt")
-            overrides = {
-                "apt": {
-                    "install_args": ["npm"],
-                },
-                "brew": {
-                    "install_args": ["node"],
-                },
-            }
-        else:
-            provider_names = ("env",)
-
+        bin_name: BinName = "node"
+        provider_names: tuple[BinProviderName, ...] = ("env", "node", "brew", "apt")
+        overrides: BinaryOverrides = {
+            "apt": {"install_args": ["nodejs"]},
+            "brew": {"install_args": ["node"]},
+        }
         env_provider = self._managed_env_provider()
         managed_lib_dir = self._managed_lib_dir()
         providers: list[BinProvider] = []
@@ -402,9 +398,8 @@ class PnpmProvider(BinProvider):
                 overrides=overrides,
                 postinstall_scripts=True,
                 min_release_age=0,
-                min_version=min_version,
+                min_version=SemVer.parse("22.12.0"),
             )
-            # Runtime discovery must not install Node/npm while merely locating pnpm.
             loaded = (
                 binary.install(no_cache=no_cache)
                 if install
@@ -448,43 +443,6 @@ class PnpmProvider(BinProvider):
             )
         return loaded
 
-    def _cache_lifecycle_dependencies(
-        self,
-        no_cache: bool = False,
-        *,
-        install: bool = False,
-    ):
-        return {
-            "node": self._cache_lifecycle_dependency(
-                "node",
-                no_cache=no_cache,
-                install=install,
-            ),
-            "npm": self._cache_lifecycle_dependency(
-                "npm",
-                no_cache=no_cache,
-                install=install,
-            ),
-        }
-
-    @staticmethod
-    def _pnpm_package_for_node(node_version: SemVer | None) -> str:
-        """Select the newest pnpm major supported by the discovered Node runtime."""
-        version = tuple(node_version) if node_version is not None else None
-        if version is None or version >= (18, 12, 0):
-            return "pnpm@10.19.0"
-        if version >= (16, 14, 0):
-            return "pnpm@8"
-        if version >= (14, 6, 0):
-            return "pnpm@7"
-        if version >= (12, 17, 0):
-            return "pnpm@6"
-        if version >= (10, 16, 0):
-            return "pnpm@5"
-        if version >= (10, 13, 0):
-            return "pnpm@4"
-        return "pnpm@3"
-
     def _managed_lib_dir(self) -> Path | None:
         """Return the ABX-managed lib root implied by install_root, if any.
 
@@ -510,17 +468,34 @@ class PnpmProvider(BinProvider):
     def _installer_provider_root(self) -> Path:
         managed_lib_dir = self._managed_lib_dir()
         if managed_lib_dir is not None:
-            return managed_lib_dir / "npm" / "packages" / "pnpm"
+            return managed_lib_dir / "pnpm"
         if self.install_root is not None:
-            return self.install_root / "npm"
-        return self.cache_dir / "npm"
+            return self.install_root
+        return self.cache_dir
+
+    def _cache_installer(self, loaded):
+        if loaded is not None and loaded.loaded_abspath is not None:
+            if loaded.loaded_version and loaded.loaded_sha256:
+                self.write_cached_binary(
+                    self.INSTALLER_BIN,
+                    loaded.loaded_abspath,
+                    loaded.loaded_version,
+                    loaded.loaded_sha256,
+                    resolved_provider_name=(
+                        loaded.loaded_binprovider.name
+                        if loaded.loaded_binprovider is not None
+                        else self.name
+                    ),
+                    resolved_provider=loaded.loaded_binprovider,
+                    cache_kind="dependency",
+                )
+            self._INSTALLER_BINARY = loaded
+        return loaded
 
     def _load_installer_at(
         self,
         abspath: Path,
         no_cache: bool = False,
-        *,
-        install: bool = False,
     ):
         env_provider = (
             self._managed_env_provider()
@@ -532,92 +507,64 @@ class PnpmProvider(BinProvider):
         # newer pnpm elsewhere on ambient PATH cannot replace it here.
         env_provider.PATH = str(abspath.parent)
         loaded = env_provider.load(bin_name=self.INSTALLER_BIN, no_cache=True)
-        if loaded and loaded.loaded_abspath:
-            if loaded.loaded_version and loaded.loaded_sha256:
-                self.write_cached_binary(
-                    self.INSTALLER_BIN,
-                    loaded.loaded_abspath,
-                    loaded.loaded_version,
-                    loaded.loaded_sha256,
-                    resolved_provider_name=(
-                        loaded.loaded_binprovider.name
-                        if loaded.loaded_binprovider is not None
-                        else self.name
-                    ),
-                    resolved_provider=loaded.loaded_binprovider,
-                    cache_kind="dependency",
-                )
-            self._INSTALLER_BINARY = loaded
-            self._cache_lifecycle_dependencies(no_cache=no_cache, install=install)
-            return loaded
-        return None
+        if loaded is not None:
+            self._cache_node_runtime(no_cache=no_cache)
+        return self._cache_installer(loaded)
 
-    def _install_installer_binary(self, no_cache: bool = False):
-        from .binprovider_npm import NpmProvider
+    def _load_managed_installer(self, abspath: Path, no_cache: bool = False):
+        return self._cache_installer(
+            self._try_load_at_abspath(
+                self.INSTALLER_BIN,
+                _HOST_BIN_PATH_ADAPTER.validate_python(abspath),
+                no_cache=no_cache,
+            ),
+        )
 
-        npm_root = self._installer_provider_root()
-        npm_provider = NpmProvider(
-            install_root=npm_root,
-            postinstall_scripts=True,
-            min_release_age=0,
-        )
-        npm_installer = npm_provider.INSTALLER_BINARY(no_cache=no_cache, install=True)
-        dependencies = self._cache_lifecycle_dependencies(
-            no_cache=no_cache,
-            install=True,
-        )
-        node_loaded = dependencies["node"]
-        pnpm_package = self._pnpm_package_for_node(
-            node_loaded.loaded_version if node_loaded is not None else None,
-        )
-        npm_provider = npm_provider.get_provider_with_overrides(
-            overrides={"pnpm": {"install_args": [pnpm_package]}},
-        )
-        npm_provider._INSTALLER_BINARY = npm_installer
+    def _install_installer_binary(self, target: Path) -> None:
+        import urllib.request
 
-        # npm is a host dependency. Project it into the managed env/bin before
-        # giving it to the npm provider so no programmatic path relies on the
-        # ambient host path (or the human-convenience LIB_DIR/bin directory).
+        machine = platform.machine().lower()
+        machine = {"amd64": "x86_64", "aarch64": "arm64"}.get(machine, machine)
         try:
-            host_npm = Binary(
-                name="npm",
-                binproviders=[self._managed_env_provider()],
-            ).load(no_cache=no_cache)
-        except (
-            AssertionError,
-            BinProviderInstallError,
-            BinaryInstallError,
-            OSError,
-            ValueError,
-        ):
-            host_npm = None
-        if host_npm and host_npm.loaded_abspath:
-            npm_provider._INSTALLER_BINARY = host_npm
+            asset, expected_sha256 = PNPM_RELEASE_ASSETS[(sys.platform, machine)]
+        except KeyError as err:
+            raise BinProviderUnavailableError(
+                self.__class__.__name__,
+                self.INSTALLER_BIN,
+            ) from err
+        url = f"https://github.com/pnpm/pnpm/releases/download/v{PNPM_VERSION}/{asset}"
 
-        loaded = Binary(
-            name=self.INSTALLER_BIN,
-            binproviders=[npm_provider],
-            postinstall_scripts=True,
-            min_release_age=0,
-        ).install(no_cache=no_cache)
-        if loaded and loaded.loaded_abspath:
-            if loaded.loaded_version and loaded.loaded_sha256:
-                self.write_cached_binary(
-                    self.INSTALLER_BIN,
-                    loaded.loaded_abspath,
-                    loaded.loaded_version,
-                    loaded.loaded_sha256,
-                    resolved_provider_name=(
-                        loaded.loaded_binprovider.name
-                        if loaded.loaded_binprovider is not None
-                        else self.name
-                    ),
-                    resolved_provider=loaded.loaded_binprovider,
-                    cache_kind="dependency",
+        # Use pnpm's standalone release so bootstrapping the package manager
+        # never needs another package manager, and publish only a working binary.
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(
+            dir=target.parent,
+            prefix=".pnpm-",
+        ) as temp_dir:
+            executable = Path(temp_dir) / target.name
+            sha256 = hashlib.sha256()
+            with (
+                urllib.request.urlopen(url, timeout=self.install_timeout) as response,
+                executable.open("wb") as output,
+            ):
+                for chunk in iter(lambda: response.read(1024 * 1024), b""):
+                    sha256.update(chunk)
+                    output.write(chunk)
+            if sha256.hexdigest() != expected_sha256:
+                raise ValueError(f"Checksum mismatch for {url}")
+            executable.chmod(0o755)
+            result = subprocess.run(
+                [str(executable), "--version"],
+                capture_output=True,
+                check=True,
+                text=True,
+                timeout=self.version_timeout,
+            )
+            if result.stdout.strip() != PNPM_VERSION:
+                raise ValueError(
+                    f"Unexpected pnpm version from {url}: {result.stdout.strip()}",
                 )
-            self._INSTALLER_BINARY = loaded
-            self._cache_lifecycle_dependencies(no_cache=no_cache, install=True)
-        return loaded
+            os.replace(executable, target)
 
     def INSTALLER_BINARY(self, no_cache: bool = False, *, install: bool = False):
         cached = self._cached_installer_binary(no_cache=no_cache)
@@ -627,11 +574,7 @@ class PnpmProvider(BinProvider):
         env_var = f"{self.INSTALLER_BIN.upper()}_BINARY"
         manual = os.environ.get(env_var)
         if manual and os.path.isabs(manual) and Path(manual).is_file():
-            loaded = self._load_installer_at(
-                Path(manual),
-                no_cache=no_cache,
-                install=install,
-            )
+            loaded = self._load_installer_at(Path(manual), no_cache=no_cache)
             if loaded is not None:
                 return loaded
 
@@ -640,77 +583,32 @@ class PnpmProvider(BinProvider):
             PATH=os.environ.get("PATH", ""),
         )
         if host_installer:
-            loaded = self._load_installer_at(
-                host_installer,
-                no_cache=no_cache,
-                install=install,
-            )
+            loaded = self._load_installer_at(host_installer, no_cache=no_cache)
             if loaded is not None:
                 return loaded
 
-        from .binprovider_npm import NpmProvider
-
         installer_root = self._installer_provider_root()
-        dependencies = self._cache_lifecycle_dependencies(
-            no_cache=no_cache,
-            install=install,
-        )
-        node_loaded = dependencies["node"]
-        pnpm_package = self._pnpm_package_for_node(
-            node_loaded.loaded_version if node_loaded is not None else None,
-        )
-        installer_provider = NpmProvider(
-            install_root=installer_root,
-            postinstall_scripts=True,
-            min_release_age=0,
-        ).get_provider_with_overrides(
-            overrides={"pnpm": {"install_args": [pnpm_package]}},
-        )
-        with installer_provider.mutation_lock():
-            local_installer = (
-                installer_root
-                / "node_modules"
-                / ".bin"
-                / str(
-                    self.INSTALLER_BIN,
-                )
+        local_installer = installer_root / "bin" / str(self.INSTALLER_BIN)
+        if local_installer.is_file() and os.access(local_installer, os.X_OK):
+            loaded = self._load_managed_installer(local_installer, no_cache=no_cache)
+            if loaded is not None:
+                return loaded
+        if install:
+            # Many independent projects can share this executable, but their
+            # package installation locks protect different directories.
+            installer_provider = self.model_copy(
+                update={"install_root": installer_root},
             )
-            if local_installer.is_file() and os.access(local_installer, os.X_OK):
-                loaded = installer_provider.load(
-                    self.INSTALLER_BIN,
-                    quiet=True,
-                    no_cache=True,
+            with installer_provider.mutation_lock(installation=True):
+                if not local_installer.is_file():
+                    self._install_installer_binary(local_installer)
+                loaded = self._load_managed_installer(
+                    local_installer,
+                    no_cache=no_cache,
                 )
-                if loaded and loaded.loaded_abspath:
-                    if loaded.loaded_version and loaded.loaded_sha256:
-                        self.write_cached_binary(
-                            self.INSTALLER_BIN,
-                            loaded.loaded_abspath,
-                            loaded.loaded_version,
-                            loaded.loaded_sha256,
-                            resolved_provider_name=(
-                                loaded.loaded_binprovider.name
-                                if loaded.loaded_binprovider is not None
-                                else self.name
-                            ),
-                            resolved_provider=loaded.loaded_binprovider,
-                            cache_kind="dependency",
-                        )
-                    self._INSTALLER_BINARY = loaded
-                    self._cache_lifecycle_dependencies(
-                        no_cache=no_cache,
-                        install=install,
-                    )
+                if loaded is not None:
                     return loaded
-
-            if not install:
-                from .exceptions import BinProviderUnavailableError
-
-                raise BinProviderUnavailableError(
-                    self.__class__.__name__,
-                    self.INSTALLER_BIN,
-                )
-            return self._install_installer_binary(no_cache=no_cache)
+        raise BinProviderUnavailableError(self.__class__.__name__, self.INSTALLER_BIN)
 
     @log_method_call(include_result=True)
     def exec(
@@ -891,6 +789,18 @@ class PnpmProvider(BinProvider):
         bin_name: BinName,
         cached_record: Mapping[str, object],
     ) -> bool:
+        if str(bin_name) == self.INSTALLER_BIN:
+            # The standalone installer has no package.json in this project.
+            installer = self._installer_provider_root() / "bin" / str(bin_name)
+            cached_abspath = cached_record.get("abspath")
+            return not (
+                installer.is_file()
+                and os.access(installer, os.X_OK)
+                and (
+                    not isinstance(cached_abspath, str)
+                    or Path(cached_abspath).resolve() == installer.resolve()
+                )
+            )
         package_names = self.get_package_names(bin_name)
         if self.install_root is not None:
             modules_dir = self.install_root / "node_modules"
@@ -1221,6 +1131,9 @@ class PnpmProvider(BinProvider):
             install=True,
         ).loaded_abspath
         assert installer_bin
+        if str(bin_name) == self.INSTALLER_BIN:
+            return str(installer_bin)
+        self._cache_node_runtime(no_cache=no_cache, install=True)
         postinstall_scripts = (
             False if postinstall_scripts is None else postinstall_scripts
         )
@@ -1310,6 +1223,9 @@ class PnpmProvider(BinProvider):
             install=True,
         ).loaded_abspath
         assert installer_bin
+        if str(bin_name) == self.INSTALLER_BIN:
+            return str(installer_bin)
+        self._cache_node_runtime(no_cache=no_cache, install=True)
         postinstall_scripts = (
             False if postinstall_scripts is None else postinstall_scripts
         )
@@ -1392,6 +1308,15 @@ class PnpmProvider(BinProvider):
         no_cache: bool = False,
         timeout: int | None = None,
     ) -> bool:
+        if str(bin_name) == self.INSTALLER_BIN:
+            installer_root = self._installer_provider_root()
+            local_installer = installer_root / "bin" / str(self.INSTALLER_BIN)
+            installer_provider = self.model_copy(
+                update={"install_root": installer_root},
+            )
+            with installer_provider.mutation_lock(installation=True):
+                local_installer.unlink(missing_ok=True)
+            return True
         installer_bin = self.INSTALLER_BINARY(no_cache=no_cache).loaded_abspath
         assert installer_bin
         install_args = install_args or self.get_install_args(bin_name)
@@ -1493,6 +1418,12 @@ class PnpmProvider(BinProvider):
         *,
         quiet: bool,
     ) -> SemVer | None:
+        if str(bin_name) == self.INSTALLER_BIN:
+            return super()._get_version_at_abspath(
+                bin_name,
+                installed_abspath,
+                quiet=quiet,
+            )
         installed_package_version = self._installed_package_version(str(bin_name))
         if installed_package_version is not None:
             return installed_package_version
@@ -1510,6 +1441,8 @@ class PnpmProvider(BinProvider):
         no_cache: bool = False,
         **context,
     ) -> SemVer | None:
+        if str(bin_name) == self.INSTALLER_BIN:
+            return self._version_from_exec(bin_name, abspath=abspath, timeout=timeout)
         installed_package_version = self._installed_package_version(str(bin_name))
         if installed_package_version:
             return installed_package_version

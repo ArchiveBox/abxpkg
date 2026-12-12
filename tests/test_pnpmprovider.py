@@ -15,7 +15,7 @@ from pathlib import Path
 
 import pytest
 
-from abxpkg import Binary, EnvProvider, NodeProvider, NpmProvider, PnpmProvider, SemVer
+from abxpkg import Binary, EnvProvider, NodeProvider, PnpmProvider, SemVer
 from abxpkg.base_types import bin_abspath
 from abxpkg.config import load_derived_cache
 from abxpkg.exceptions import (
@@ -31,13 +31,9 @@ class TestPnpmProvider:
         tmp_path,
         test_machine,
     ):
-        npm_binary = Path(test_machine.require_tool("npm")).resolve()
-        node_binary = Path(test_machine.require_tool("node")).resolve()
         lib_dir = tmp_path / "lib"
         host_bin = tmp_path / "host-bin"
         host_bin.mkdir()
-        (host_bin / "npm").symlink_to(npm_binary)
-        (host_bin / "node").symlink_to(node_binary)
 
         process_count = 20
         context = multiprocessing.get_context("spawn")
@@ -64,41 +60,19 @@ class TestPnpmProvider:
 
         outcomes = [results.get(timeout=5) for _ in processes]
         assert all(process.exitcode == 0 for process in processes)
-        assert all(success for success, _path, _error in outcomes), outcomes
-        expected_installer = (
-            lib_dir / "npm" / "packages" / "pnpm" / "node_modules" / ".bin" / "pnpm"
-        )
+        assert all(success for success, _path, _inode, _error in outcomes), outcomes
+        expected_installer = lib_dir / "pnpm" / "bin" / "pnpm"
         assert expected_installer.is_file()
-        assert {Path(path).resolve() for _success, path, _error in outcomes} == {
+        assert {
+            Path(path).resolve() for _success, path, _inode, _error in outcomes
+        } == {
             expected_installer.resolve(),
         }
-        npm_mutation_logs = list(
-            (lib_dir / "worker-caches").glob("*/npm/_logs/*-debug-0.log"),
-        )
-        assert len(npm_mutation_logs) == 1, npm_mutation_logs
-
-    @pytest.mark.parametrize(
-        ("node_version", "expected_package"),
-        [
-            (SemVer(24, 0, 0), "pnpm@10.19.0"),
-            (SemVer(22, 13, 0), "pnpm@10.19.0"),
-            (SemVer(22, 12, 0), "pnpm@10.19.0"),
-            (SemVer(18, 12, 0), "pnpm@10.19.0"),
-            (SemVer(18, 11, 0), "pnpm@8"),
-            (SemVer(16, 14, 0), "pnpm@8"),
-            (SemVer(14, 6, 0), "pnpm@7"),
-            (SemVer(12, 17, 0), "pnpm@6"),
-            (SemVer(10, 16, 0), "pnpm@5"),
-            (SemVer(10, 13, 0), "pnpm@4"),
-            (SemVer(8, 15, 0), "pnpm@3"),
-        ],
-    )
-    def test_self_bootstrap_selects_pnpm_compatible_with_node(
-        self,
-        node_version,
-        expected_package,
-    ):
-        assert PnpmProvider._pnpm_package_for_node(node_version) == expected_package
+        assert {inode for _success, _path, inode, _error in outcomes} == {
+            expected_installer.stat().st_ino,
+        }
+        assert not (lib_dir / "npm").exists()
+        assert not (lib_dir / "node").exists()
 
     def test_store_dir_reuses_existing_install_root_store(self, tmp_path):
         install_root = tmp_path / "pnpm"
@@ -187,19 +161,22 @@ class TestPnpmProvider:
         self,
         test_machine,
     ):
-        npm_binary = test_machine.require_tool("npm")
         node_binary = test_machine.require_tool("node")
 
         with tempfile.TemporaryDirectory() as temp_dir:
             install_root = Path(temp_dir).resolve() / "pnpm-root"
-            node_bin_dir = Path(node_binary).resolve().parent
+            node_bin_dir = install_root.parent / "host-bin"
+            node_bin_dir.mkdir()
+            (node_bin_dir / "node").symlink_to(Path(node_binary).resolve())
             constrained_path = os.pathsep.join([str(node_bin_dir), "/usr/bin", "/bin"])
             old_path = os.environ.get("PATH", "")
-            old_npm_binary = os.environ.get("NPM_BINARY")
+            old_pnpm_binary = os.environ.pop("PNPM_BINARY", None)
             os.environ["PATH"] = constrained_path
-            os.environ["NPM_BINARY"] = npm_binary
             try:
-                assert bin_abspath("pnpm", PATH=os.environ["PATH"]) is None
+                assert all(
+                    bin_abspath(tool, PATH=constrained_path) is None
+                    for tool in ("pnpm", "npm", "corepack")
+                )
                 provider = PnpmProvider(
                     install_root=install_root,
                     postinstall_scripts=True,
@@ -214,14 +191,12 @@ class TestPnpmProvider:
                 installed = provider.install("zx")
             finally:
                 os.environ["PATH"] = old_path
-                if old_npm_binary is None:
-                    os.environ.pop("NPM_BINARY", None)
-                else:
-                    os.environ["NPM_BINARY"] = old_npm_binary
+                if old_pnpm_binary is not None:
+                    os.environ["PNPM_BINARY"] = old_pnpm_binary
 
             assert installer.loaded_abspath is not None
             assert installer.loaded_abspath.is_relative_to(
-                install_root / "npm",
+                install_root / "bin",
             )
             installer_version = installer.exec(cmd=("--version",), quiet=True)
             assert installer_version.returncode == 0
@@ -266,14 +241,16 @@ class TestPnpmProvider:
                     # without root. Supply the OS library, but no host Node/npm.
                     "apt-get update -qq && "
                     "apt-get install -y -qq --no-install-recommends libatomic1 && "
-                    "! command -v node && ! command -v npm && "
+                    "! command -v node && ! command -v npm && ! command -v corepack && "
                     "uv run --no-cache --project /src -- "
                     "abxpkg --lib /tmp/abxlib --binproviders=pnpm --no-cache "
                     "install zx && "
                     "test -x /tmp/abxlib/node/bin/node && "
                     "test -L /tmp/abxlib/env/bin/node && "
-                    "test -L /tmp/abxlib/env/bin/npm && "
-                    "test -x /tmp/abxlib/npm/packages/pnpm/node_modules/.bin/pnpm && "
+                    "test ! -e /tmp/abxlib/env/bin/npm && "
+                    "test ! -e /tmp/abxlib/env/bin/corepack && "
+                    "test ! -d /tmp/abxlib/npm && "
+                    "test -x /tmp/abxlib/pnpm/bin/pnpm && "
                     "test -x /tmp/abxlib/pnpm/node_modules/.bin/zx && "
                     'test "$(stat -c %u /tmp/abxlib/pnpm)" = 65534 && '
                     'test "$(stat -c %u /tmp/abxlib/pnpm/node_modules)" = 65534 && '
@@ -362,7 +339,7 @@ for requested in (None, "musl", "musl-cli"):
         )
         assert result.returncode == 0, result.stdout + result.stderr
 
-    def test_self_bootstrap_projects_host_dependencies_into_managed_env_bin(
+    def test_package_install_projects_only_node_into_managed_env_bin(
         self,
         test_machine,
     ):
@@ -370,7 +347,7 @@ for requested in (None, "musl", "musl-cli"):
         node_binary = Path(test_machine.require_tool("node")).absolute()
 
         with tempfile.TemporaryDirectory() as temp_dir:
-            lib_dir = Path(temp_dir) / "lib"
+            lib_dir = Path(temp_dir).resolve() / "lib"
             host_bin = Path(temp_dir) / "host-bin"
             host_bin.mkdir()
             (host_bin / "npm").symlink_to(npm_binary)
@@ -387,6 +364,7 @@ for requested in (None, "musl", "musl-cli"):
 
             try:
                 installer = provider.INSTALLER_BINARY(no_cache=True, install=True)
+                provider.install("zx")
             finally:
                 os.environ["PATH"] = old_path
                 if old_npm_binary is None:
@@ -395,9 +373,8 @@ for requested in (None, "musl", "musl-cli"):
                     os.environ["NPM_BINARY"] = old_npm_binary
 
             assert installer.exec(cmd=("--version",), quiet=True).returncode == 0
-            assert (lib_dir / "env" / "bin" / "npm").is_symlink()
+            assert not (lib_dir / "env" / "bin" / "npm").exists()
             assert (lib_dir / "env" / "bin" / "node").is_symlink()
-            assert (lib_dir / "env" / "bin" / "npm").resolve() == npm_binary.resolve()
             assert (lib_dir / "env" / "bin" / "node").resolve() == node_binary.resolve()
             assert not (lib_dir / "bin").exists()
             provider.PATH = ""
@@ -420,7 +397,7 @@ for requested in (None, "musl", "musl-cli"):
                 and record.get("provider_name") == "pnpm"
                 and record.get("cache_kind") == "dependency"
             }
-            assert {"node", "npm", "pnpm"} <= dependency_names
+            assert dependency_names == {"node", "pnpm"}
 
     def test_host_pnpm_and_node_are_projected_before_execution(
         self,
@@ -431,18 +408,9 @@ for requested in (None, "musl", "musl-cli"):
         with tempfile.TemporaryDirectory() as temp_dir:
             temp_path = Path(temp_dir).resolve()
             lib_dir = temp_path / "lib"
-            host_pnpm = Binary(
-                name="pnpm",
-                binproviders=[
-                    NpmProvider(
-                        install_root=temp_path / "host-npm",
-                        postinstall_scripts=True,
-                        min_release_age=0,
-                    ),
-                ],
-                postinstall_scripts=True,
-                min_release_age=0,
-            ).install(no_cache=True)
+            host_pnpm = PnpmProvider(
+                install_root=temp_path / "host-pnpm",
+            ).INSTALLER_BINARY(install=True)
             assert host_pnpm.loaded_abspath is not None
             provider = PnpmProvider(
                 install_root=lib_dir / "pnpm",
@@ -584,21 +552,18 @@ for requested in (None, "musl", "musl-cli"):
         assert node_paths[0] == str(owner.install_root / "node_modules")
         assert str(lib_dir / "node" / "lib" / "node_modules") in node_paths
 
-    def test_self_bootstrap_uses_host_npm_when_top_level_provider_excludes_env(
+    def test_self_bootstrap_when_top_level_provider_excludes_env(
         self,
         test_machine,
     ):
-        npm_binary = test_machine.require_tool("npm")
         test_machine.require_tool("node")
 
         with tempfile.TemporaryDirectory() as temp_dir:
-            install_root = Path(temp_dir) / "pnpm-root"
+            install_root = Path(temp_dir).resolve() / "pnpm-root"
             old_path = os.environ.get("PATH", "")
             old_binproviders = os.environ.get("ABXPKG_BINPROVIDERS")
-            old_npm_binary = os.environ.get("NPM_BINARY")
             os.environ["PATH"] = "/usr/bin:/bin"
             os.environ["ABXPKG_BINPROVIDERS"] = "playwright"
-            os.environ["NPM_BINARY"] = npm_binary
             try:
                 provider = PnpmProvider(
                     install_root=install_root,
@@ -614,13 +579,9 @@ for requested in (None, "musl", "musl-cli"):
                     os.environ.pop("ABXPKG_BINPROVIDERS", None)
                 else:
                     os.environ["ABXPKG_BINPROVIDERS"] = old_binproviders
-                if old_npm_binary is None:
-                    os.environ.pop("NPM_BINARY", None)
-                else:
-                    os.environ["NPM_BINARY"] = old_npm_binary
 
             assert installer.loaded_abspath is not None
-            assert installer.loaded_abspath.is_relative_to(install_root / "npm")
+            assert installer.loaded_abspath.is_relative_to(install_root / "bin")
             test_machine.assert_shallow_binary_loaded(installed)
             assert installed is not None
             assert installed.loaded_abspath is not None
@@ -711,9 +672,7 @@ for requested in (None, "musl", "musl-cli"):
         )
 
         assert provider.cache_dir == lib_dir / "cache" / "pnpm"
-        assert (
-            provider._installer_provider_root() == lib_dir / "npm" / "packages" / "pnpm"
-        )
+        assert provider._installer_provider_root() == lib_dir / "pnpm"
 
         installed = provider.install("zx")
 
@@ -1302,7 +1261,6 @@ for requested in (None, "musl", "musl-cli"):
 
     def test_no_cache_install_does_not_create_managed_store(self, test_machine):
         test_machine.require_tool("node")
-        test_machine.require_tool("npm")
 
         with tempfile.TemporaryDirectory() as temp_dir:
             lib_dir = Path(temp_dir) / "lib"

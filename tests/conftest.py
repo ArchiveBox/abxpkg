@@ -154,6 +154,7 @@ class TestMachine:
         version_args: tuple[str, ...] = ("--version",),
         assert_version_command: bool = False,
         expected_version: SemVer | None = None,
+        expected_bin_dir: Path | None = None,
     ) -> None:
         assert loaded is not None
         assert loaded.is_valid
@@ -190,12 +191,13 @@ class TestMachine:
         )
         assert loaded.loaded_mtime == loaded.loaded_abspath.resolve().stat().st_mtime_ns
         assert loaded.loaded_euid == loaded.loaded_abspath.resolve().stat().st_uid
-        if provider.bin_dir is not None and not (
+        managed_bin_dir = expected_bin_dir or provider.bin_dir
+        if managed_bin_dir is not None and not (
             provider.name == "env" and loaded.name in {"python", "python3"}
         ):
-            expected_abspath = provider.bin_dir / loaded.name
+            expected_abspath = managed_bin_dir / loaded.name
             assert expected_abspath.exists()
-            assert expected_abspath.is_relative_to(provider.bin_dir)
+            assert expected_abspath.is_relative_to(managed_bin_dir)
             assert loaded.loaded_respath is not None
             assert expected_abspath.resolve() == loaded.loaded_respath
 
@@ -866,9 +868,8 @@ def _concurrent_pnpm_bootstrap_worker(
 ) -> None:
     os.environ["ABXPKG_LIB_DIR"] = lib_dir
     os.environ["PATH"] = os.pathsep.join([host_bin, "/usr/bin", "/bin"])
-    os.environ["NPM_BINARY"] = str(Path(host_bin) / "npm")
+    os.environ.pop("NPM_BINARY", None)
     os.environ.pop("PNPM_BINARY", None)
-    os.environ.pop("ABXPKG_NPM_CACHE_DIR", None)
     os.environ["ABXPKG_TMP_CACHE_DIR"] = str(
         Path(lib_dir) / "worker-caches" / str(worker_index),
     )
@@ -883,8 +884,9 @@ def _concurrent_pnpm_bootstrap_worker(
         version = installer.exec(cmd=("--version",), quiet=True)
         results.put(
             (
-                version.returncode == 0,
+                version.returncode == 0 and bool(version.stdout.strip()),
                 str(installer.loaded_abspath),
+                Path(installer.loaded_abspath).stat().st_ino,
                 version.stderr,
             ),
         )
@@ -895,7 +897,7 @@ def _concurrent_pnpm_bootstrap_worker(
         subprocess.SubprocessError,
         ValueError,
     ):
-        results.put((False, "", traceback.format_exc()))
+        results.put((False, "", 0, traceback.format_exc()))
 
 
 def _yarn_provider_for_kind(kind: str, **kwargs) -> YarnProvider:
