@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 __package__ = "abxpkg"
 
+import json
 import os
 
 from pathlib import Path
@@ -22,6 +23,7 @@ from .semver import SemVer
 from .binprovider import (
     BinProvider,
     BinProviderOverrides,
+    BinaryOverrides,
     DEFAULT_ENV_PATH,
     log_method_call,
     remap_kwargs,
@@ -38,9 +40,12 @@ class GoGetProvider(BinProvider):
     INSTALLER_BIN: BinName = "go"
     INSTALLER_BINPROVIDERS: ClassVar[tuple[BinProviderName, ...] | None] = (
         "env",
-        "brew",
         "apt",
+        "brew",
     )
+    INSTALLER_OVERRIDES: ClassVar["BinaryOverrides"] = {
+        "apt": {"install_args": ["golang-go"], "version": ["go", "version"]},
+    }
     INSTALLER_VERSION_ARGS: ClassVar[tuple[str, ...] | None] = ("version",)
 
     PATH: PATHStr = DEFAULT_ENV_PATH  # Starts with ambient system PATH; setup_PATH() prepends the active GOBIN/bin_dir lazily.
@@ -166,36 +171,35 @@ class GoGetProvider(BinProvider):
         timeout: int | None = None,
         **context,
     ) -> list:
-        """Resolve the latest tagged version for an exact Go module path.
-
-        Go has no native package-name search; ``go list -m -versions <path>``
-        is the closest underlying API and only works for exact module paths
-        like ``github.com/foo/bar``.
-        """
+        """Resolve the latest version for an exact Go module path."""
         from .binary import Binary
 
-        # Use ``self.INSTALLER_BINARY`` so goget's auto-install logic
-        # kicks in if env's go is missing/broken. (``go`` is special:
-        # it doesn't accept ``--version`` — the override on this
-        # provider's ``"go": {"version": ["go", "version"]}`` map is
-        # what makes ``self.INSTALLER_BINARY`` resolve cleanly.)
         installer = self.INSTALLER_BINARY(no_cache=bool(context.get("no_cache", False)))
         assert installer and installer.loaded_abspath
+        query = str(bin_name)
+        if "@" not in query:
+            query = f"{query}@latest"
+        # Asking for every version can fail while reading retractions on an
+        # older Go. Ask Go to choose the version we actually intend to install.
         proc = self.exec(
             bin_name=installer.loaded_abspath,
-            cmd=["list", "-m", "-versions", str(bin_name)],
+            cmd=["list", "-m", "-json", query],
             quiet=True,
             timeout=timeout,
         )
         if proc.returncode != 0 or not proc.stdout.strip():
             return []
-        # Output: "<module-path> v0.1 v0.2 v1.0 ..."
-        parts = proc.stdout.split()
-        module_path = parts[0]
-        latest_version = parts[-1] if len(parts) > 1 else ""
-        install_arg = (
-            f"{module_path}@{latest_version}" if latest_version else module_path
-        )
+        try:
+            result = json.loads(proc.stdout)
+            module_path = result["Path"]
+            latest_version = result["Version"]
+        except (json.JSONDecodeError, KeyError, TypeError):
+            return []
+        if not isinstance(module_path, str) or not isinstance(latest_version, str):
+            return []
+        if not module_path or not latest_version:
+            return []
+        install_arg = f"{module_path}@{latest_version}"
         # ``go install`` writes the binary under its leaf name (e.g.
         # ``github.com/spf13/cobra-cli`` → ``cobra-cli``). Use the leaf as
         # the Binary name so a follow-up ``.install()`` loads the actual
