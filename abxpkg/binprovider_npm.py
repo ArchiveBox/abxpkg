@@ -314,11 +314,18 @@ class NpmProvider(BinProvider):
     def INSTALLER_BINARY(self, no_cache: bool = False, *, install: bool = False):
         loaded = super().INSTALLER_BINARY(no_cache=no_cache, install=install)
 
+        # A NodeProvider-owned npm ships with its own runtime. Keep that
+        # runtime for the installed package's shebang, including when the
+        # package is reloaded through an EnvProvider projection.
+        installer_provider = loaded.loaded_binprovider
         try:
-            node_loaded = Binary(
-                name="node",
-                binproviders=[EnvProvider(install_root=None, bin_dir=None)],
-            ).load(no_cache=no_cache)
+            if installer_provider is not None and installer_provider.name == "node":
+                node_loaded = installer_provider.load("node", no_cache=no_cache)
+            else:
+                node_loaded = Binary(
+                    name="node",
+                    binproviders=[EnvProvider(install_root=None, bin_dir=None)],
+                ).load(no_cache=no_cache)
         except Exception:
             node_loaded = None
         if (

@@ -7,6 +7,7 @@ import pytest
 from abxpkg import (
     Binary,
     EnvProvider,
+    NodeProvider,
     NpmProvider,
     PnpmProvider,
     PuppeteerProvider,
@@ -65,10 +66,23 @@ class TestNpmProvider:
         ) == SemVer("9.8.7")
 
     def test_installer_binary_uses_host_first_provider_order(self, test_machine):
-        installer = NpmProvider().INSTALLER_BINARY(no_cache=True)
+        env_npm = EnvProvider().load("npm", no_cache=True)
+        installer = NpmProvider().INSTALLER_BINARY(no_cache=True, install=True)
         test_machine.assert_shallow_binary_loaded(installer)
         assert installer.loaded_binprovider is not None
-        assert installer.loaded_binprovider.name == "env"
+        if env_npm is not None:
+            assert env_npm.loaded_abspath is not None
+            assert env_npm.loaded_binprovider is not None
+            assert installer.loaded_abspath is not None
+            assert installer.loaded_binprovider.name == env_npm.loaded_binprovider.name
+            assert (
+                installer.loaded_abspath.resolve() == env_npm.loaded_abspath.resolve()
+            )
+        else:
+            managed = NodeProvider().load("npm", no_cache=True)
+            assert managed is not None
+            assert installer.loaded_binprovider.name == "node"
+            assert installer.loaded_abspath == managed.loaded_abspath
 
     def test_install_args_win_for_ignore_scripts_and_min_release_age(self):
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -267,7 +281,7 @@ class TestNpmProvider:
                 [
                     node,
                     "-e",
-                    "require(require.resolve('puppeteer', {paths: [process.argv[1]]}));",
+                    "require.resolve('puppeteer', {paths: [process.argv[1]]});",
                     str(pnpm_root / "node_modules"),
                 ],
                 capture_output=True,
@@ -324,7 +338,7 @@ class TestNpmProvider:
                 [
                     node,
                     "-e",
-                    "require(require.resolve('puppeteer', {paths: [process.argv[1]]}));",
+                    "require.resolve('puppeteer', {paths: [process.argv[1]]});",
                     str(pnpm_root / "node_modules"),
                 ],
                 capture_output=True,
