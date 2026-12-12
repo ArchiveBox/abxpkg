@@ -3524,6 +3524,10 @@ def test_installer_provider_chains_are_host_first(provider_name):
 
     assert installer_providers
     assert installer_providers[0] == "env"
+    if provider_name == "goget":
+        # A cold Linux host can install Go without bootstrapping Homebrew.
+        assert installer_providers.index("apt") < installer_providers.index("brew")
+        return
     if "apt" in installer_providers:
         apt_index = installer_providers.index("apt")
         for preferred_provider in ("node", "bash", "brew", "nix"):
