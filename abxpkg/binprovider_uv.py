@@ -537,13 +537,30 @@ class UvProvider(BinProvider):
             return resolved_abspath.is_relative_to(runtime_site_packages.resolve())
         return True
 
+    @staticmethod
+    def _empty_venv_layout(venv_root: Path) -> bool:
+        # An emptied install can retain the venv directories after its files
+        # are removed. uv will not initialize this nonempty parent by default.
+        if venv_root.is_symlink() or not venv_root.is_dir():
+            return False
+        entries = list(venv_root.iterdir())
+        return bool(entries) and all(
+            entry.name in {"bin", "lib"}
+            and not entry.is_symlink()
+            and entry.is_dir()
+            and not any(entry.iterdir())
+            for entry in entries
+        )
+
     def _ensure_venv(self, root: Path | None = None, *, no_cache: bool = False) -> None:
         """Create a managed uv virtualenv on first use when install_root is pinned."""
         assert self.install_root is not None
         target_root = root or self.install_root
         venv_root = target_root / "venv"
         venv_python = venv_root / "bin" / "python"
-        if venv_python.is_file() and os.access(venv_python, os.X_OK):
+        # A Python launcher alone can still resolve to the base interpreter.
+        has_config = (venv_root / "pyvenv.cfg").is_file()
+        if has_config and venv_python.is_file() and os.access(venv_python, os.X_OK):
             self._ensure_managed_root_access(target_root)
             proc = subprocess.run(
                 [
@@ -559,7 +576,7 @@ class UvProvider(BinProvider):
             expected = f"{sys.version_info.major}.{sys.version_info.minor}"
             if proc.returncode == 0 and proc.stdout.strip() == expected:
                 return
-        if (venv_root / "pyvenv.cfg").is_file():
+        if has_config:
             # A restored venv can retain its files but lose the interpreter its
             # symlink targets. It needs the same rebuild as an incompatible
             # Python minor (whose compiled wheels cannot enter PYTHONPATH).
@@ -568,6 +585,11 @@ class UvProvider(BinProvider):
             # remove a recognized venv, under the caller's installation lock,
             # and surface deletion failures instead of hiding their cause.
             shutil.rmtree(venv_root)
+        # Allow only the empty layout under the installation lock so uv never
+        # overwrites a caller's files.
+        create_options = (
+            ["--allow-existing"] if self._empty_venv_layout(venv_root) else []
+        )
         target_root.mkdir(parents=True, exist_ok=True)
         self._ensure_managed_root_access(target_root)
         installer_bin = self.INSTALLER_BINARY(
@@ -580,6 +602,7 @@ class UvProvider(BinProvider):
             cmd=[
                 *self._cache_args(no_cache=no_cache),
                 "venv",
+                *create_options,
                 "--python",
                 sys.executable,
                 str(venv_root),

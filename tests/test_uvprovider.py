@@ -113,6 +113,58 @@ assert 'packaging.requirements' not in sys.modules
         assert result.returncode == 0
         assert "restored interpreter" in result.stdout
 
+    def test_install_uses_empty_venv_directories(self, tmp_path):
+        root = tmp_path / "uv" / "packages" / "cowsay"
+        venv = root / "venv"
+        (venv / "bin").mkdir(parents=True)
+        (venv / "lib").mkdir()
+        inode = venv.stat().st_ino
+
+        installed = UvProvider(install_root=root).install("cowsay")
+
+        assert installed is not None
+        assert installed.loaded_abspath == venv / "bin" / "cowsay"
+        assert venv.stat().st_ino == inode
+        assert (venv / "pyvenv.cfg").is_file()
+        result = installed.exec(cmd=["-t", "isolated"])
+        assert result.returncode == 0 and "isolated" in result.stdout
+
+    @pytest.mark.parametrize(
+        "unexpected",
+        ["file", "linked_directory", "python_without_config"],
+    )
+    def test_install_preserves_nonempty_venv_without_config(
+        self,
+        tmp_path,
+        unexpected,
+    ):
+        root = tmp_path / "managed"
+        venv = root / "venv"
+        venv.mkdir(parents=True)
+        external = tmp_path / "external"
+        external.mkdir()
+        user_file = external / "user-file"
+        user_file.write_text("outside the venv")
+        if unexpected == "linked_directory":
+            protected = venv / "lib"
+            protected.symlink_to(external)
+        elif unexpected == "python_without_config":
+            (venv / "bin").mkdir()
+            protected = venv / "bin" / "python"
+            protected.symlink_to(sys.executable)
+        else:
+            (venv / "bin").mkdir()
+            protected = venv / "bin" / "user-file"
+            protected.write_text("inside the directory")
+
+        with pytest.raises(BinProviderInstallError, match="already exists"):
+            UvProvider(install_root=root).install("cowsay")
+
+        assert protected.exists()
+        assert user_file.read_text() == "outside the venv"
+        if unexpected == "file":
+            assert protected.read_text() == "inside the directory"
+
     def test_install_preserves_healthy_venv(self, tmp_path):
         provider = UvProvider(
             install_root=tmp_path / "managed",
