@@ -18,7 +18,13 @@ from .base_types import (
 )
 from .config import resolve_env_projection
 from .semver import SemVer
-from .binprovider import BinProvider, EnvProvider, log_method_call, remap_kwargs
+from .binprovider import (
+    BinaryOverrides,
+    BinProvider,
+    EnvProvider,
+    log_method_call,
+    remap_kwargs,
+)
 from .logging import format_subprocess_output
 
 
@@ -36,6 +42,11 @@ class CargoProvider(BinProvider):
         "nix",
         "apt",
     )
+    # Nixpkgs packages the compiler separately from Cargo. Both must be in
+    # the same profile to keep Cargo from finding another toolchain on PATH.
+    INSTALLER_OVERRIDES: ClassVar[BinaryOverrides] = {
+        "nix": {"install_args": ["cargo", "rustc"]},
+    }
 
     PATH: PATHStr = ""  # Starts empty; setup_PATH() fills it with cargo_home/bin plus any install_root/bin override.
 
@@ -158,6 +169,7 @@ class CargoProvider(BinProvider):
                 name=self.INSTALLER_BIN,
                 min_version=MIN_CARGO_INSTALLER_VERSION,
                 binproviders=installer_providers,
+                overrides=self.INSTALLER_OVERRIDES,
             ).install(no_cache=no_cache)
         except Exception:
             upgraded = None
