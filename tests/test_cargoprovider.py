@@ -10,9 +10,8 @@ from abxpkg.binprovider import BinProvider
 
 class TestCargoProvider:
     def test_projected_host_cargo_initializes_real_sibling_rustc(self, test_machine):
-        cargo_abspath = Path(test_machine.require_tool("cargo")).resolve()
-        test_machine.require_tool("rustc")
-        assert cargo_abspath.with_name("rustc").is_file()
+        cargo_abspath = Path(test_machine.require_tool("cargo"))
+        rustc_abspath = Path(test_machine.require_tool("rustc"))
 
         with tempfile.TemporaryDirectory() as temp_dir:
             projected_cargo = Path(temp_dir) / "env" / "bin" / "cargo"
@@ -20,7 +19,11 @@ class TestCargoProvider:
             projected_cargo.symlink_to(cargo_abspath)
             assert not projected_cargo.with_name("rustc").exists()
 
-            assert CargoProvider()._cargo_executes(projected_cargo)
+            provider = CargoProvider()
+            rustc = provider._rustc_for_cargo(projected_cargo)
+            assert rustc is not None
+            assert rustc.samefile(rustc_abspath)
+            assert provider._cargo_executes(projected_cargo)
 
     def test_install_args_version_flag_wins_over_min_version(self, test_machine):
         test_machine.require_tool("cargo")
