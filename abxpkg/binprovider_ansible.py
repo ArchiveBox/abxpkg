@@ -224,14 +224,16 @@ def ansible_package_install(
                     [
                         sudo_bin,
                         "-n",
-                        "--preserve-env=PATH,HOME,LOGNAME,USER,TMPDIR,ANSIBLE_INVENTORY_UNPARSED_WARNING,ANSIBLE_LOCALHOST_WARNING,ANSIBLE_HOME,ANSIBLE_PYTHON_INTERPRETER",
+                        "--preserve-env=PATH,HOME,LOGNAME,USER,TMPDIR,ANSIBLE_INVENTORY_UNPARSED_WARNING,ANSIBLE_LOCALHOST_WARNING,ANSIBLE_HOME,ANSIBLE_PYTHON_INTERPRETER,PYTHONDONTWRITEBYTECODE",
                         "--",
                         *cmd,
                     ],
                     capture_output=True,
                     text=True,
                     cwd=temp_dir,
-                    env=env,
+                    # The controller imports from the caller's environment.
+                    # Root must not leave caches the caller cannot remove.
+                    env={**env, "PYTHONDONTWRITEBYTECODE": "1"},
                     timeout=timeout,
                 )
                 if sudo_proc.returncode == 0:
