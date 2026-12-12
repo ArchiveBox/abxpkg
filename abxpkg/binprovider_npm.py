@@ -830,6 +830,26 @@ class NpmProvider(BinProvider):
         no_cache: bool = False,
         **context,
     ) -> SemVer | None:
+        abspath = abspath or self.get_abspath(bin_name, quiet=True, no_cache=no_cache)
+        if abspath is not None and abspath.name == "package.json":
+            # Library-only dependencies have no executable to query for a version.
+            package_name = self.get_package_names(bin_name)[0]
+            if self.install_root is None:
+                return None
+            manifest = (
+                self.install_root / "node_modules" / package_name / "package.json"
+            )
+            if abspath.resolve() != manifest.resolve():
+                return None
+            try:
+                package = json.loads(manifest.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                return None
+            if not isinstance(package, dict) or package.get("name") != package_name:
+                return None
+            version = package.get("version")
+            return SemVer.parse(version) if isinstance(version, str) else None
+
         try:
             version = self._version_from_exec(
                 bin_name,
