@@ -23,9 +23,13 @@ class MatrixTests(unittest.TestCase):
             )
         ]
         previous_mac = {str(path.relative_to(root)) for path in ordinary[1::2]}
-        durations = json.loads((root / ".github/ci_test_durations.json").read_text())
+        eligible = {
+            str(path.relative_to(root))
+            for path in ordinary
+            if "# ci-runner: hosted" not in path.read_text().splitlines()[:5]
+        }
         for platform in ("linux", "macos"):
-            for online_runners in (0, 1, 4, 5, 12):
+            for online_runners in (0, 1, 4, 6, 12, 100):
                 with self.subTest(platform=platform, online_runners=online_runners):
                     result = subprocess.run(
                         [
@@ -62,30 +66,11 @@ class MatrixTests(unittest.TestCase):
                         {entry["python_version"] for entry in matrix},
                         {"3.12", "3.13", "3.14"},
                     )
-                    local = [entry for entry in matrix if entry["local"]]
-                    if platform == "macos" or not online_runners:
-                        self.assertFalse(local)
-                        continue
-                    self.assertTrue(local)
-                    for entry in local:
-                        source = (root / entry["path"]).read_text()
-                        self.assertNotIn("# ci-runner: hosted", source.splitlines()[:5])
-                        self.assertIn(root / entry["path"], ordinary)
-                    known_hosted = [
-                        durations[entry["path"]]
-                        for entry in matrix
-                        if not entry["local"]
-                        and entry["path"] in durations
-                        and root / entry["path"] in ordinary
-                    ]
-                    costs = [durations.get(entry["path"], 60) + 57 for entry in local]
-                    longest = max(costs)
-                    self.assertLessEqual(longest, max(known_hosted))
-                    if len(local) > online_runners:
-                        self.assertLessEqual(
-                            longest + (sum(costs) - longest) / online_runners,
-                            max(known_hosted),
-                        )
+                    local = {entry["path"] for entry in matrix if entry["local"]}
+                    self.assertEqual(
+                        local,
+                        eligible if platform == "linux" and online_runners else set(),
+                    )
 
 
 if __name__ == "__main__":

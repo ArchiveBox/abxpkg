@@ -59,14 +59,16 @@ def build_matrix(test_paths: list[Path]) -> list[dict[str, object]]:
         Path(__file__).with_name("ci_test_durations.json").read_text(),
     )
     matrix: list[dict[str, object]] = []
+    local_linux = (
+        platform == "linux" and int(os.environ.get("LOCAL_CI_ONLINE_RUNNERS", "0")) > 0
+    )
     expected_paths = []
     ordinary_index = 0
     privileged_index = 0
 
     for test_path in test_paths:
-        is_privileged = bool(
-            PRIVILEGED_MARKER.search(test_path.read_text(encoding="utf-8")),
-        )
+        source = test_path.read_text(encoding="utf-8")
+        is_privileged = bool(PRIVILEGED_MARKER.search(source))
         if is_privileged:
             target = LINUX_TARGETS[privileged_index % len(LINUX_TARGETS)]
             privileged_index += 1
@@ -84,7 +86,11 @@ def build_matrix(test_paths: list[Path]) -> list[dict[str, object]]:
                 "name": test_path.stem.removeprefix("test_"),
                 "path": str(test_path),
                 **target,
-                "local": False,
+                "local": (
+                    local_linux
+                    and not is_privileged
+                    and "# ci-runner: hosted" not in source.splitlines()[:5]
+                ),
             },
         )
 
@@ -117,34 +123,6 @@ def build_matrix(test_paths: list[Path]) -> list[dict[str, object]]:
         return durations.get(entry["path"], 60)
 
     matrix.sort(key=test_seconds, reverse=True)
-    eligible = []
-    for entry in reversed(matrix):
-        if entry["os_name"] != "linux":
-            continue
-        text = Path(str(entry["path"])).read_text(encoding="utf-8")
-        if "# ci-runner: hosted" not in text.splitlines()[
-            :5
-        ] and not PRIVILEGED_MARKER.search(text):
-            eligible.append(entry)
-    slots = min(len(eligible), int(os.environ.get("LOCAL_CI_ONLINE_RUNNERS", "0")))
-    if slots > 0:
-        hosted_deadline = max(
-            (test_seconds(entry) for entry in eligible if entry["path"] in durations),
-            default=0,
-        )
-        local_seconds = 0
-        # Test estimates exclude setup and teardown, which cost up to 57
-        # seconds on the local jobs in run 48664314922.
-        for index, entry in enumerate(eligible):
-            cost = test_seconds(entry) + 57
-            # Beyond the first wave, the last job can wait for previous work
-            # across all slots regardless of GitHub's assignment order.
-            if cost > hosted_deadline or (
-                index >= slots and local_seconds > slots * (hosted_deadline - cost)
-            ):
-                break
-            entry["local"] = True
-            local_seconds += cost
     return matrix
 
 
