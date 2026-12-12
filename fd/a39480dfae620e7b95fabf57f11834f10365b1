@@ -1,0 +1,22 @@
+abxpkg/base_types.py
+  h_923c208e183a7b 32-36,50-51
+abxpkg/binprovider.py
+  h_923c208e183a7b 660-664,667-668,670
+abxpkg/binprovider_nix.py
+  h_923c208e183a7b 12-17,131-132,167-177,180-183,185-189
+abxpkg/click_cli.py
+  h_923c208e183a7b 192-194,1277
+tests/test_nixprovider.py
+  h_923c208e183a7b 156-179
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "fda39480dfae620e7b95fabf57f11834f10365b1",
+  "prompts": {},
+  "humans": {
+    "h_923c208e183a7b": {
+      "author": "Nick Sweeting <git@sweeting.me>"
+    }
+  }
+}
