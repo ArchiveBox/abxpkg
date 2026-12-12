@@ -30,7 +30,7 @@ from typing import (
     TypeVar,
     TYPE_CHECKING,
 )
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Generator, Iterable, Mapping
 
 from typing_extensions import TypedDict
 from typing import Self
@@ -749,7 +749,7 @@ class BinProvider(BaseModel):
     def _install_context(
         self,
         providers: Iterable["BinProvider"],
-    ) -> Iterator[None]:
+    ) -> Generator[None, None, None]:
         # A package prerequisite can only use the providers selected for this
         # operation, not the wider list used to locate existing executables.
         yield

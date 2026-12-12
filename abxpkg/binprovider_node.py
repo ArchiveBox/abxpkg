@@ -10,7 +10,7 @@ import shutil
 import sys
 import tempfile
 
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Generator, Iterable, Mapping
 from contextlib import contextmanager
 from pathlib import Path
 from typing import ClassVar, NamedTuple, Self
@@ -122,7 +122,10 @@ class NodeProvider(BinProvider):
     _runtime_apt: BinProvider | None = PrivateAttr(default=None)
 
     @contextmanager
-    def _install_context(self, providers: Iterable[BinProvider]) -> Iterator[None]:
+    def _install_context(
+        self,
+        providers: Iterable[BinProvider],
+    ) -> Generator[None, None, None]:
         previous = self._runtime_apt
         self._runtime_apt = next((p for p in providers if p.name == "apt"), None)
         try:
