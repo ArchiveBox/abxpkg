@@ -1,4 +1,5 @@
 import os
+import shutil
 from pathlib import Path
 
 import pytest
@@ -89,7 +90,17 @@ class TestInstallerBinaryContracts:
                 ):
                     continue
                 clean_path.append(entry)
-            os.environ["PATH"] = os.pathsep.join(clean_path)
+            # On Ubuntu, removing system Node also removes the utilities
+            # required by pnpm's real launcher. Keep those, not the runtime.
+            utils_dir = tmp_path / "utils"
+            utils_dir.mkdir()
+            for name in ("dirname", "sed", "uname"):
+                source = shutil.which(name, path=old_path)
+                assert source is not None
+                (utils_dir / name).symlink_to(source)
+            os.environ["PATH"] = os.pathsep.join([str(utils_dir), *clean_path])
+            assert shutil.which("node") is None
+            assert shutil.which("npm") is None
 
             provider = provider_cls(
                 install_root=lib_dir / package_name,
