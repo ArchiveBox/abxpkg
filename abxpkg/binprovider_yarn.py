@@ -29,6 +29,7 @@ from .binprovider import (
     log_method_call,
     remap_kwargs,
 )
+from .exceptions import BinaryLoadError
 from .logging import format_subprocess_output
 from .semver import SemVer
 
@@ -222,10 +223,30 @@ class YarnProvider(BinProvider):
                 and provider_name in PROVIDER_CLASS_BY_NAME
                 and provider_name != self.name
             ]
-            loaded = Binary(
+            installer = Binary(
                 name=self.INSTALLER_BIN,
                 binproviders=installer_providers,
-            ).load(no_cache=no_cache)
+            )
+            npm_root = abxpkg_install_root_default("npm")
+            if npm_root is None and self.install_root is not None:
+                # An isolated Yarn workspace must not install into global npm.
+                local_npm_root = self.install_root / "npm"
+                if (
+                    local_npm_root / "node_modules" / ".bin" / self.INSTALLER_BIN
+                ).is_file():
+                    installer.overrides["npm"] = {"install_root": local_npm_root}
+            try:
+                loaded = installer.load(no_cache=no_cache)
+            except BinaryLoadError:
+                if not install or self.dry_run or self.install_root is None:
+                    raise
+                # The npm package named yarn is Classic and cannot enforce the
+                # release-age and script controls on a new managed installation.
+                installer.overrides["npm"] = {
+                    "install_root": npm_root or self.install_root / "npm",
+                    "install_args": ["@yarnpkg/cli-dist"],
+                }
+                loaded = installer.install(binproviders=["npm"])
             if loaded and loaded.loaded_abspath:
                 if loaded.loaded_version and loaded.loaded_sha256:
                     self.write_cached_binary(

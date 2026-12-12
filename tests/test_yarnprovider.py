@@ -1,9 +1,11 @@
 from .conftest import (
     _berry_provider,
     _classic_provider,
+    _run_with_lib_dir,
 )
 import logging
 import tempfile
+import textwrap
 from pathlib import Path
 
 import pytest
@@ -13,6 +15,65 @@ from abxpkg.exceptions import BinaryInstallError, BinProviderInstallError
 
 
 class TestYarnProvider:
+    def test_managed_install_bootstraps_yarn_only_when_requested(
+        self,
+        tmp_path,
+        test_machine,
+    ):
+        npm = Path(test_machine.require_tool("npm")).resolve()
+        node = Path(test_machine.require_tool("node")).resolve()
+        host_bin = tmp_path / "host-bin"
+        host_bin.mkdir()
+        (host_bin / "npm").symlink_to(npm)
+        (host_bin / "node").symlink_to(node)
+        proc = _run_with_lib_dir(
+            str(tmp_path / "lib"),
+            textwrap.dedent(
+                """
+                import os
+                import shutil
+                from pathlib import Path
+
+                from abxpkg import SemVer, YarnProvider
+                from abxpkg.exceptions import BinaryLoadError
+
+                for key in ("YARN_BINARY", "ABXPKG_YARN_ROOT", "ABXPKG_NPM_ROOT"):
+                    os.environ.pop(key, None)
+                assert shutil.which("yarn") is None
+                lib_dir = Path(os.environ["ABXPKG_LIB_DIR"])
+                installer_path = lib_dir / "npm" / "node_modules" / ".bin" / "yarn"
+                provider = YarnProvider(postinstall_scripts=False, min_release_age=3)
+
+                try:
+                    provider.INSTALLER_BINARY()
+                except BinaryLoadError:
+                    pass
+                else:
+                    raise AssertionError("Yarn lookup unexpectedly found an installer")
+                assert not installer_path.exists()
+
+                installed = provider.install("cowsay")
+                assert installed is not None
+                assert installed.loaded_abspath == (
+                    lib_dir / "yarn" / "node_modules" / ".bin" / "cowsay"
+                )
+                assert "Hello" in installed.exec(cmd=("Hello",), quiet=True).stdout
+                resolved = YarnProvider().INSTALLER_BINARY(no_cache=True)
+                assert resolved.loaded_abspath == installer_path
+                assert resolved.loaded_binprovider.name == "npm"
+                assert resolved.loaded_version >= SemVer("4.10.0")
+                assert set((lib_dir / "yarn" / ".yarnrc.yml").read_text().splitlines()) == {
+                    "nodeLinker: node-modules",
+                    "npmMinimalAgeGate: 3d",
+                    "enableScripts: false",
+                }
+                """,
+            ),
+            extra_env={"PATH": str(host_bin), "NPM_BINARY": str(host_bin / "npm")},
+            cwd=tmp_path,
+        )
+        assert proc.returncode == 0, proc.stderr
+
     def test_install_root_alias_installs_into_the_requested_prefix(self, test_machine):
         with tempfile.TemporaryDirectory() as temp_dir:
             install_root = Path(temp_dir) / "yarn-root"
