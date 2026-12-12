@@ -1,0 +1,16 @@
+abxpkg/binprovider_npm.py
+  h_923c208e183a7b 833-852
+tests/test_npmprovider.py
+  h_923c208e183a7b 1,20-35
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "2f13148f5dc495316bc6bd761036ec9deba049e4",
+  "prompts": {},
+  "humans": {
+    "h_923c208e183a7b": {
+      "author": "Nick Sweeting <git@sweeting.me>"
+    }
+  }
+}
