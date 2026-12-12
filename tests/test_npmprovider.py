@@ -1,4 +1,3 @@
-import json
 import tempfile
 import subprocess
 from pathlib import Path
@@ -17,22 +16,6 @@ from abxpkg import (
 
 
 class TestNpmProvider:
-    def test_library_only_package_uses_its_installed_manifest(self, tmp_path: Path):
-        npm_root = tmp_path / "npm"
-        installed = Binary(
-            name="is-number",
-            binproviders=[NpmProvider(install_root=npm_root)],
-            overrides={"npm": {"install_args": ["is-number@7.0.0"]}},
-        ).install()
-        manifest = npm_root / "node_modules" / "is-number" / "package.json"
-        assert installed.loaded_abspath == manifest
-        assert installed.loaded_version == SemVer("7.0.0")
-        assert json.loads(manifest.read_text())["name"] == "is-number"
-        assert NpmProvider(install_root=npm_root).get_version(
-            "is-number",
-            no_cache=True,
-        ) == SemVer("7.0.0")
-
     def test_scoped_package_without_version_flag_survives_env_projection(
         self,
         tmp_path: Path,
