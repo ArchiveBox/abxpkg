@@ -9,7 +9,9 @@ import pytest
 from abxpkg import (
     Binary,
     BinProvider,
+    BrewProvider,
     EnvProvider,
+    GoGetProvider,
     NpmProvider,
     PipProvider,
     SemVer,
@@ -138,17 +140,32 @@ class TestBinary:
         with pytest.raises(BinaryInstallError, match="max_version"):
             binary.install()
 
-    @pytest.mark.parametrize("binary_name", ["go", "brew", "npm"])
-    def test_env_binary_uses_installer_owner_version_handler(self, binary_name):
+    @pytest.mark.parametrize(
+        "installer_provider",
+        [GoGetProvider, BrewProvider, NpmProvider],
+        ids=["go", "brew", "npm"],
+    )
+    def test_env_binary_uses_installer_owner_version_handler(self, installer_provider):
+        installer = installer_provider().INSTALLER_BINARY(install=True)
+        assert installer.loaded_abspath is not None
+        # EnvProvider should discover the real executable and use the owner's
+        # version command, not read an already-populated managed projection.
         loaded = Binary(
-            name=binary_name,
-            binproviders=[EnvProvider()],
+            name=installer.name,
+            binproviders=[
+                EnvProvider(
+                    PATH=str(installer.loaded_abspath.parent),
+                    install_root=None,
+                    bin_dir=None,
+                ),
+            ],
         ).load(no_cache=True)
 
         assert loaded.loaded_binprovider is not None
         assert loaded.loaded_binprovider.name == "env"
-        assert loaded.loaded_abspath is not None
+        assert loaded.loaded_abspath == installer.loaded_abspath
         assert loaded.loaded_version is not None
+        assert loaded.loaded_version == installer.loaded_version
         assert (
             loaded.loaded_binprovider.get_version(
                 loaded.name,
