@@ -137,30 +137,35 @@ class PlaywrightProvider(BinProvider):
     def supports_postinstall_disable(self, action, no_cache: bool = False) -> bool:
         return False
 
-    def INSTALLER_BINARY(self, no_cache: bool = False, *, install: bool = False):
-        from .binary import Binary
-
+    def _pnpm_install_root(self) -> Path | None:
+        if self.install_root is None:
+            return None
         lib_dir = os.environ.get("ABXPKG_LIB_DIR")
-        if (
-            self.install_root is not None
-            and lib_dir
-            and str(self.install_root).startswith(lib_dir.rstrip("/") + "/")
-        ):
-            local_cli = (
-                Path(lib_dir)
-                / "pnpm"
-                / "packages"
-                / "playwright"
-                / "node_modules"
-                / ".bin"
-                / "playwright"
-            )
-        elif self.install_root is not None:
-            local_cli = (
-                self.install_root / "pnpm" / "node_modules" / ".bin" / "playwright"
-            )
-        else:
-            local_cli = None
+        if lib_dir and self.install_root.is_relative_to(lib_dir):
+            return Path(lib_dir) / "pnpm" / "packages" / "playwright"
+        return self.install_root / "pnpm"
+
+    def _load_node(self, *, no_cache: bool = False):
+        from .binary import Binary
+        from .binprovider_pnpm import PnpmProvider
+
+        pnpm_install_root = self._pnpm_install_root()
+        if pnpm_install_root is not None:
+            return PnpmProvider(
+                install_root=pnpm_install_root,
+            )._cache_lifecycle_dependency("node", no_cache=no_cache)
+
+        return Binary(name="node", binproviders=[EnvProvider()]).load(
+            no_cache=no_cache,
+        )
+
+    def INSTALLER_BINARY(self, no_cache: bool = False, *, install: bool = False):
+        pnpm_install_root = self._pnpm_install_root()
+        local_cli = (
+            pnpm_install_root / "node_modules" / ".bin" / "playwright"
+            if pnpm_install_root is not None
+            else None
+        )
 
         if (
             local_cli is not None
@@ -208,29 +213,6 @@ class PlaywrightProvider(BinProvider):
                         resolved_provider=loaded.loaded_binprovider,
                         cache_kind="dependency",
                     )
-                node_loaded = Binary(
-                    name="node",
-                    binproviders=[EnvProvider(install_root=None, bin_dir=None)],
-                ).load(no_cache=no_cache)
-                if (
-                    node_loaded
-                    and node_loaded.loaded_abspath
-                    and node_loaded.loaded_version
-                    and node_loaded.loaded_sha256
-                ):
-                    self.write_cached_binary(
-                        "node",
-                        node_loaded.loaded_abspath,
-                        node_loaded.loaded_version,
-                        node_loaded.loaded_sha256,
-                        resolved_provider_name=(
-                            node_loaded.loaded_binprovider.name
-                            if node_loaded.loaded_binprovider is not None
-                            else self.name
-                        ),
-                        resolved_provider=node_loaded.loaded_binprovider,
-                        cache_kind="dependency",
-                    )
                 self._INSTALLER_BINARY = loaded
                 return self._INSTALLER_BINARY
 
@@ -260,29 +242,6 @@ class PlaywrightProvider(BinProvider):
                     )
                 self._INSTALLER_BINARY = loaded
                 return self._INSTALLER_BINARY
-        node_loaded = Binary(
-            name="node",
-            binproviders=[env_provider],
-        ).load(no_cache=no_cache)
-        if (
-            node_loaded
-            and node_loaded.loaded_abspath
-            and node_loaded.loaded_version
-            and node_loaded.loaded_sha256
-        ):
-            self.write_cached_binary(
-                "node",
-                node_loaded.loaded_abspath,
-                node_loaded.loaded_version,
-                node_loaded.loaded_sha256,
-                resolved_provider_name=(
-                    node_loaded.loaded_binprovider.name
-                    if node_loaded.loaded_binprovider is not None
-                    else self.name
-                ),
-                resolved_provider=node_loaded.loaded_binprovider,
-                cache_kind="dependency",
-            )
         raise BinProviderUnavailableError(
             self.__class__.__name__,
             self.INSTALLER_BIN,
@@ -407,17 +366,7 @@ class PlaywrightProvider(BinProvider):
             self.install_root.mkdir(parents=True, exist_ok=True)
         if self.bin_dir is not None:
             self.bin_dir.mkdir(parents=True, exist_ok=True)
-        lib_dir = os.environ.get("ABXPKG_LIB_DIR")
-        if (
-            self.install_root is not None
-            and lib_dir
-            and str(self.install_root).startswith(lib_dir.rstrip("/") + "/")
-        ):
-            pnpm_install_root = Path(lib_dir) / "pnpm" / "packages" / "playwright"
-        elif self.install_root is not None:
-            pnpm_install_root = self.install_root / "pnpm"
-        else:
-            pnpm_install_root = None
+        pnpm_install_root = self._pnpm_install_root()
         expected_playwright_module = (
             pnpm_install_root / "node_modules" / "playwright"
             if pnpm_install_root is not None
@@ -438,13 +387,8 @@ class PlaywrightProvider(BinProvider):
             path_entries: list[Path] = []
             if self.bin_dir is not None:
                 path_entries.append(self.bin_dir)
-            if self.install_root is not None and (
-                not lib_dir
-                or not str(self.install_root).startswith(lib_dir.rstrip("/") + "/")
-            ):
-                path_entries.append(
-                    self.install_root / "pnpm" / "node_modules" / ".bin",
-                )
+            if pnpm_install_root is not None:
+                path_entries.append(pnpm_install_root / "node_modules" / ".bin")
             if path_entries:
                 self.PATH = self._merge_PATH(
                     *path_entries,
@@ -477,20 +421,6 @@ class PlaywrightProvider(BinProvider):
         if effective_min_release_age is None:
             effective_min_release_age = 0.0
 
-        # Determine where to install the playwright package.
-        # Hermetic: install_root/pnpm
-        # Managed ABXPKG_LIB_DIR: ABXPKG_LIB_DIR/pnpm/packages/playwright
-        # Global: no install_root (PnpmProvider picks global mode)
-        if (
-            self.install_root is not None
-            and lib_dir
-            and str(self.install_root).startswith(lib_dir.rstrip("/") + "/")
-        ):
-            pnpm_install_root = Path(lib_dir) / "pnpm" / "packages" / "playwright"
-        elif self.install_root is not None:
-            pnpm_install_root = self.install_root / "pnpm"
-        else:
-            pnpm_install_root = None
         cli_provider = PnpmProvider(
             install_root=pnpm_install_root,
             postinstall_scripts=effective_postinstall,
@@ -533,32 +463,12 @@ class PlaywrightProvider(BinProvider):
         path so the install_root copy wins; otherwise we let node's own
         module resolution find whichever ``playwright`` the host ships.
         """
-        from .binary import Binary
-
-        # Find the playwright module to call executablePath().
-        # Hermetic: install_root/pnpm/node_modules/playwright
-        # Managed ABXPKG_LIB_DIR: ABXPKG_LIB_DIR/pnpm/packages/playwright/node_modules/playwright
-        # Global: let node's require() find it
-        lib_dir = os.environ.get("ABXPKG_LIB_DIR")
-        hermetic = self.install_root is not None and (
-            not lib_dir
-            or not str(self.install_root).startswith(lib_dir.rstrip("/") + "/")
+        pnpm_install_root = self._pnpm_install_root()
+        pw_require_target = (
+            pnpm_install_root / "node_modules" / "playwright"
+            if pnpm_install_root is not None
+            else None
         )
-        if hermetic and self.install_root is not None:
-            pw_require_target = (
-                self.install_root / "pnpm" / "node_modules" / "playwright"
-            )
-        elif lib_dir:
-            pw_require_target = (
-                Path(lib_dir)
-                / "pnpm"
-                / "packages"
-                / "playwright"
-                / "node_modules"
-                / "playwright"
-            )
-        else:
-            pw_require_target = None
 
         if pw_require_target is not None:
             if not pw_require_target.is_dir():
@@ -573,19 +483,7 @@ class PlaywrightProvider(BinProvider):
             "try{process.stdout.write(bt.executablePath());}"
             "catch(e){process.exit(3);}"
         )
-        # Resolve node via the normal provider API every time instead of
-        # caching hidden provider-local state.
-        node_binary = Binary(
-            name="node",
-            binproviders=[
-                EnvProvider(
-                    postinstall_scripts=True,
-                    min_release_age=0,
-                ),
-            ],
-            postinstall_scripts=True,
-            min_release_age=0,
-        ).load(no_cache=no_cache)
+        node_binary = self._load_node(no_cache=no_cache)
         if node_binary is None or node_binary.loaded_abspath is None:
             return None
         proc = self.exec(
@@ -806,6 +704,18 @@ class PlaywrightProvider(BinProvider):
         ).loaded_abspath
         assert installer_bin
         install_cmd = ["install", *merged_args]
+        pnpm_install_root = self._pnpm_install_root()
+        if pnpm_install_root is not None:
+            cli_script = pnpm_install_root / "node_modules" / "playwright" / "cli.js"
+            if cli_script.is_file():
+                # sudo resets PATH; running the pnpm shim would pick the
+                # system Node instead of the runtime that installed Playwright.
+                node = self._load_node(no_cache=no_cache)
+                if node is None or node.loaded_abspath is None:
+                    raise BinProviderUnavailableError(self.__class__.__name__, "node")
+                installer_bin = node.loaded_abspath
+                install_cmd.insert(0, str(cli_script))
+
         from .binprovider_apt import AptProvider
 
         # Independent browser roots still share the host's APT database.
