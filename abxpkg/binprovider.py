@@ -30,7 +30,7 @@ from typing import (
     TypeVar,
     TYPE_CHECKING,
 )
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 
 from typing_extensions import TypedDict
 from typing import Self
@@ -744,6 +744,15 @@ class BinProvider(BaseModel):
         providers: Iterable["BinProvider"],
     ) -> None:
         return None
+
+    @contextmanager
+    def _install_context(
+        self,
+        providers: Iterable["BinProvider"],
+    ) -> Iterator[None]:
+        # A package prerequisite can only use the providers selected for this
+        # operation, not the wider list used to locate existing executables.
+        yield
 
     def add_host_bin_dir(self, bin_dir: Path) -> None:
         return None

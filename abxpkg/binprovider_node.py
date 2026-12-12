@@ -7,13 +7,15 @@ import os
 import platform
 import re
 import shutil
+import sys
 import tempfile
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Iterator, Mapping
+from contextlib import contextmanager
 from pathlib import Path
 from typing import ClassVar, NamedTuple, Self
 
-from pydantic import Field, computed_field, model_validator
+from pydantic import Field, PrivateAttr, computed_field, model_validator
 
 from .base_types import (
     BinName,
@@ -117,6 +119,16 @@ class NodeProvider(BinProvider):
         validation_alias="node_root",
     )
     bin_dir: Path | None = None
+    _runtime_apt: BinProvider | None = PrivateAttr(default=None)
+
+    @contextmanager
+    def _install_context(self, providers: Iterable[BinProvider]) -> Iterator[None]:
+        previous = self._runtime_apt
+        self._runtime_apt = next((p for p in providers if p.name == "apt"), None)
+        try:
+            yield
+        finally:
+            self._runtime_apt = previous
 
     @computed_field
     @property
@@ -279,6 +291,67 @@ class NodeProvider(BinProvider):
 
         return artifact, archive_path
 
+    def _validate_staged_node(
+        self,
+        binary: Path,
+        artifact: NodeArtifact,
+        *,
+        timeout: int,
+        no_cache: bool,
+    ) -> None:
+        import subprocess
+
+        def probe() -> subprocess.CompletedProcess[str]:
+            # Keep this probe under the current identity. In particular, a
+            # version check must not invoke an installer or acquire privilege.
+            return subprocess.run(
+                [str(binary), "--version"],
+                capture_output=True,
+                text=True,
+                timeout=min(timeout, self.version_timeout),
+                env={**os.environ, "LC_ALL": "C"},
+            )
+
+        result = probe()
+        missing_libatomic = (
+            sys.platform == "linux"
+            and result.returncode == 127
+            and "error while loading shared libraries: libatomic.so.1:" in result.stderr
+        )
+        if missing_libatomic:
+            from .binprovider_apt import AptProvider
+
+            apt = self._runtime_apt
+            # Node's official Linux binaries need libatomic. Only use the
+            # already-selected native package provider under existing root.
+            if (
+                not isinstance(apt, AptProvider)
+                or apt.dry_run
+                or os.getuid() != 0
+                or os.geteuid() != 0
+                or self.EUID != 0
+                or apt.EUID != 0
+                or self._sudo_managed_install_euid() is not None
+            ):
+                raise RuntimeError(
+                    "Official Linux Node.js requires libatomic.so.1; install "
+                    "the host runtime package (libatomic1 on Debian/Ubuntu)",
+                )
+            apt.model_copy(deep=True).default_install_handler(
+                "libatomic1",
+                install_args=("libatomic1",),
+                no_cache=no_cache,
+                timeout=timeout,
+            )
+            result = probe()
+
+        if result.returncode != 0 or result.stdout.strip() != f"v{artifact.version}":
+            diagnostic = result.stderr.strip() or result.stdout.strip()
+            raise RuntimeError(
+                f"Staged Node.js {artifact.version} did not run as expected "
+                f"(exit {result.returncode}): {diagnostic}",
+            )
+
     @remap_kwargs({"packages": "install_args"})
     def default_install_handler(
         self,
@@ -308,7 +381,11 @@ class NodeProvider(BinProvider):
             raise ValueError(
                 f"NodeProvider installs Node {NODE_VERSION}, below required {min_version}",
             )
-        artifact = node_artifact(timeout=timeout or self.install_timeout)
+        if self.dry_run:
+            return f"DRY RUN would install {', '.join(requested_args)}"
+
+        effective_timeout = timeout or self.install_timeout
+        artifact = node_artifact(timeout=effective_timeout)
         installed_version = SemVer.parse(artifact.version)
         if (
             str(bin_name) == "node"
@@ -339,10 +416,21 @@ class NodeProvider(BinProvider):
             with tarfile.open(archive_path, mode="r:*") as archive:
                 archive.extractall(staging_dir, filter="data")
             extracted_root = staging_dir / archive_root
-            if not (extracted_root / "bin" / "node").is_file():
+            staged_node = extracted_root / "bin" / "node"
+            if not staged_node.is_file():
                 raise RuntimeError(
                     f"Node archive {artifact.archive_name} did not contain bin/node",
                 )
+            if not (extracted_root / "bin" / str(bin_name)).is_file():
+                raise RuntimeError(
+                    f"Node archive {artifact.archive_name} did not contain bin/{bin_name}",
+                )
+            self._validate_staged_node(
+                staged_node,
+                artifact,
+                timeout=effective_timeout,
+                no_cache=no_cache,
+            )
             if self.install_root.exists():
                 shutil.rmtree(self.install_root)
             os.replace(extracted_root, self.install_root)

@@ -365,18 +365,19 @@ class Binary(ShallowBinary):
                     dry_run=dry_run,
                     **extra_overrides,
                 )
-                installed_bin = provider.install(
-                    self.name,
-                    no_cache=no_cache,
-                    dry_run=dry_run,
-                    # Only pass Binary/caller-level controls as overrides. Provider
-                    # defaults must remain provider-owned so cached installs can
-                    # return before probing package-manager feature support.
-                    postinstall_scripts=binary_postinstall_scripts,
-                    min_release_age=binary_min_release_age,
-                    min_version=self.min_version,
-                    max_version=self.max_version,
-                )
+                with provider._install_context(selected_providers):
+                    installed_bin = provider.install(
+                        self.name,
+                        no_cache=no_cache,
+                        dry_run=dry_run,
+                        # Only pass Binary/caller-level controls as overrides. Provider
+                        # defaults must remain provider-owned so cached installs can
+                        # return before probing package-manager feature support.
+                        postinstall_scripts=binary_postinstall_scripts,
+                        min_release_age=binary_min_release_age,
+                        min_version=self.min_version,
+                        max_version=self.max_version,
+                    )
                 if installed_bin is not None and installed_bin.loaded_abspath:
                     installed = self._validated_loaded_copy(
                         installed_bin.loaded_binprovider or provider,
@@ -548,7 +549,8 @@ class Binary(ShallowBinary):
         binary_min_release_age = (
             self.min_release_age if min_release_age is None else min_release_age
         )
-        for binprovider in self._binprovider_order(binproviders):
+        selected_providers = self._binprovider_order(binproviders)
+        for binprovider in selected_providers:
             provider = binprovider
             try:
                 provider = self.get_binprovider(
@@ -556,15 +558,16 @@ class Binary(ShallowBinary):
                     dry_run=dry_run,
                     **extra_overrides,
                 )
-                updated_bin = provider.update(
-                    self.name,
-                    no_cache=no_cache,
-                    dry_run=dry_run,
-                    postinstall_scripts=binary_postinstall_scripts,
-                    min_release_age=binary_min_release_age,
-                    min_version=self.min_version,
-                    max_version=self.max_version,
-                )
+                with provider._install_context(selected_providers):
+                    updated_bin = provider.update(
+                        self.name,
+                        no_cache=no_cache,
+                        dry_run=dry_run,
+                        postinstall_scripts=binary_postinstall_scripts,
+                        min_release_age=binary_min_release_age,
+                        min_version=self.min_version,
+                        max_version=self.max_version,
+                    )
                 if updated_bin is not None and updated_bin.loaded_abspath:
                     return self._validated_loaded_copy(
                         updated_bin.loaded_binprovider or provider,
