@@ -1,0 +1,26 @@
+abxpkg/binprovider_playwright.py
+  h_923c208e183a7b 148
+abxpkg/binprovider_pnpm.py
+  h_923c208e183a7b 5,8,10,43-48,54-73,87,89,94,302,331,369,372-377,401,471,473-474,476-477,493,495-503,505-520,523-527,529-565,567,577,586,591-600,602-607,609,611,792-803,1134-1136,1226-1228,1311-1319,1421-1426,1444-1445
+tests/conftest.py
+  h_923c208e183a7b 157,194-195,198,200,871,887,889,900
+tests/test_cli.py
+  h_923c208e183a7b 207,222,231,240,248,252,282,3579,3588,3591-3594,3618
+tests/test_envprovider.py
+  h_923c208e183a7b 1198
+tests/test_installer_binary_contracts.py
+  h_923c208e183a7b 169
+tests/test_pnpmprovider.py
+  h_923c208e183a7b 18,63-64,66-68,71-75,168-170,173,176-179,194-195,199,244,250-253,342,350,367,376,400,411-413,555,562,584,675
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "5bb366d119486778d19527c46613625f66b9d127",
+  "prompts": {},
+  "humans": {
+    "h_923c208e183a7b": {
+      "author": "Nick Sweeting <git@sweeting.me>"
+    }
+  }
+}
