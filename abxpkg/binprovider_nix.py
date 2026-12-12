@@ -9,7 +9,12 @@ import tempfile
 
 from pathlib import Path
 
-from pydantic import Field, model_validator, computed_field
+from pydantic import (
+    Field,
+    computed_field,
+    field_validator,
+    model_validator,
+)
 from typing import ClassVar, NamedTuple, Self
 
 from .base_types import (
@@ -123,7 +128,8 @@ class NixProvider(BinProvider):
 
     install_root: Path | None = Field(
         default_factory=lambda: (
-            abxpkg_install_root_default("nix") or DEFAULT_NIX_PROFILE
+            abxpkg_install_root_default("nix", resolve_symlinks=False)
+            or DEFAULT_NIX_PROFILE
         ),
         validation_alias="nix_profile",
     )
@@ -158,13 +164,29 @@ class NixProvider(BinProvider):
             or bin_abspath(self.INSTALLER_BIN),
         )
 
+    @field_validator("install_root", "bin_dir")
+    @classmethod
+    def normalize_managed_path(cls, value: Path | None) -> Path | None:
+        # Nix replaces the profile link on each update. Its store generation
+        # is not the managed profile path.
+        return value.expanduser().absolute() if value is not None else None
+
+    def _mutation_lock_root(self) -> Path | None:
+        # Every generation of one profile must use the same existing lock.
+        return self.install_root
+
     @model_validator(mode="after")
     def detect_euid_to_use(self) -> Self:
-        """Fill in the active Nix profile bin dir from the resolved install_root."""
-        install_root = self.install_root
-        assert install_root is not None
+        """Derive the bin directory from the stable profile path."""
+        profile = self.install_root
+        assert profile is not None
+        self.install_root = profile.parent.resolve() / profile.name
         if self.bin_dir is None:
-            self.bin_dir = install_root / "bin"
+            self.bin_dir = self.install_root / "bin"
+        elif self.bin_dir.parent == profile:
+            self.bin_dir = self.install_root / self.bin_dir.name
+        else:
+            self.bin_dir = self.bin_dir.resolve()
 
         return self
 

@@ -189,7 +189,9 @@ def _parse_cli_path(raw: str | None) -> Path | None:
     stripped = _none_or_stripped(raw)
     if stripped is None:
         return None
-    return Path(stripped).expanduser().resolve()
+    # Providers own normalization: an install root can itself be a launcher
+    # for a mutable profile, not a reference to its current immutable target.
+    return Path(stripped).expanduser().absolute()
 
 
 # Click ``callback=`` adapter: run the supplied parser over every raw
@@ -1272,7 +1274,7 @@ def apply_script_dependency_options(
             continue
         if key in _CLI_OPTION_FIELD_NAMES and getattr(options, key) is None:
             if key in {"install_root", "bin_dir"}:
-                value = Path(value).expanduser().resolve()
+                value = Path(value).expanduser().absolute()
             replacement_kwargs[key] = value
 
     dep_binary_overrides = normalize_binary_overrides(

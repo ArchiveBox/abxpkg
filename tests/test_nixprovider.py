@@ -153,6 +153,30 @@ class TestNixProvider:
             )
             test_machine.exercise_provider_lifecycle(provider, bin_name="hello")
 
+    def test_reopening_profile_keeps_its_path_and_lock_after_install(self, tmp_path):
+        assert NixProvider().INSTALLER_BINARY(install=True)
+
+        profile = tmp_path / "nix-profile"
+        first = NixProvider(nix_profile=profile)
+        lock = first.mutation_lock_path(installation=True)
+        hello = first.install("hello")
+        assert hello.loaded_abspath == profile / "bin" / "hello"
+        assert profile.is_symlink()
+
+        second = NixProvider(nix_profile=profile)
+        assert second.install_root == profile
+        assert second.mutation_lock_path(installation=True) == lock
+        assert second.derived_env_path == first.derived_env_path
+        original_generation = profile.resolve()
+        jq = second.install("jq")
+        assert jq.loaded_abspath == profile / "bin" / "jq"
+        assert profile.resolve() != original_generation
+        assert second.mutation_lock_path(installation=True) == lock
+        assert second.load("hello").loaded_abspath == hello.loaded_abspath
+        assert (
+            second.exec(bin_name=jq.loaded_abspath, cmd=["--version"]).returncode == 0
+        )
+
     def test_repeated_install_does_not_duplicate_profile_entries(self, test_machine):
         assert NixProvider().INSTALLER_BINARY(install=True), (
             "nix is required on this host"

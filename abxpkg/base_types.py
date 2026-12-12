@@ -29,7 +29,11 @@ from .config import default_abxpkg_lib_dir, is_forbidden_convenience_lib_bin
 DEFAULT_ABXPKG_LIB_DIR: Path = default_abxpkg_lib_dir()
 
 
-def abxpkg_install_root_default(provider_name: str) -> Path | None:
+def abxpkg_install_root_default(
+    provider_name: str,
+    *,
+    resolve_symlinks: bool = True,
+) -> Path | None:
     """Resolve a provider's default install root from env vars.
 
     Precedence (most specific wins):
@@ -43,7 +47,8 @@ def abxpkg_install_root_default(provider_name: str) -> Path | None:
     """
     specific = os.environ.get(f"ABXPKG_{provider_name.upper()}_ROOT", "").strip()
     if specific:
-        return Path(specific).expanduser().resolve()
+        root = Path(specific).expanduser()
+        return root.resolve() if resolve_symlinks else root.absolute()
     # Read from os.environ directly (not the cached module-level
     # ABXPKG_LIB_DIR) because the CLI sets it at runtime via --lib.
     lib_dir = os.environ.get("ABXPKG_LIB_DIR", "").strip()

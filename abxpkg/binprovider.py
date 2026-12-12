@@ -657,12 +657,17 @@ class BinProvider(BaseModel):
             include_exec_only_env=include_exec_only_env,
         )
 
-    def mutation_lock_path(self, *, installation: bool = False) -> Path | None:
-        """Keep installation serialization separate from short cache mutations."""
+    def _mutation_lock_root(self) -> Path | None:
         if self.install_root is None:
             return None
-        resource = str(self.install_root.expanduser().resolve(strict=False))
-        lock_name = hashlib.sha256(resource.encode()).hexdigest()
+        return self.install_root.expanduser().resolve(strict=False)
+
+    def mutation_lock_path(self, *, installation: bool = False) -> Path | None:
+        """Keep installation serialization separate from short cache mutations."""
+        root = self._mutation_lock_root()
+        if root is None:
+            return None
+        lock_name = hashlib.sha256(str(root).encode()).hexdigest()
         suffix = ".install.lock" if installation else ".lock"
         return Path("/tmp/abxpkg-mutation-locks") / f"{lock_name}{suffix}"
 
