@@ -577,6 +577,9 @@ class BinProvider(BaseModel):
     min_release_age: float | None = Field(default=None)
     package_names: tuple[str, ...] = ()
     library_names: tuple[str, ...] = ()
+    _cached_package_identity: tuple[str, tuple[str, ...]] | None = PrivateAttr(
+        default=None,
+    )
 
     overrides: "BinProviderOverrides" = Field(  # ty: ignore[invalid-assignment] https://github.com/astral-sh/ty/issues/2403
         default_factory=lambda: {
@@ -798,11 +801,20 @@ class BinProvider(BaseModel):
     def _provider_cache_fields(
         provider: "BinProvider | None",
         *,
+        bin_name: BinName,
         package_names: tuple[str, ...] = (),
     ) -> dict[str, object]:
         if provider is None:
             return {}
-        package_names = package_names or provider.package_names
+        if not package_names:
+            package_names = provider.package_names
+            identity = provider._cached_package_identity
+            if (
+                not package_names
+                and identity is not None
+                and identity[0] == str(bin_name)
+            ):
+                package_names = identity[1]
         # None means ambient/global discovery, not the provider's default
         # managed root. Omitting it changes ownership and PATH on cache reads.
         return {
@@ -840,11 +852,6 @@ class BinProvider(BaseModel):
             base_provider = provider_class()
 
         provider_config: dict[str, object] = {}
-        package_names = cached_record.get("resolved_provider_package_names")
-        if isinstance(package_names, list) and all(
-            isinstance(name, str) and name for name in package_names
-        ):
-            provider_config["package_names"] = tuple(package_names)
         resolved_install_root = cached_record.get("resolved_provider_install_root")
         if isinstance(resolved_install_root, str) and resolved_install_root:
             provider_config["install_root"] = Path(resolved_install_root)
@@ -858,14 +865,37 @@ class BinProvider(BaseModel):
             provider_config["bin_dir"] = Path(resolved_bin_dir)
         elif "resolved_provider_bin_dir" in cached_record and resolved_bin_dir is None:
             provider_config["bin_dir"] = None
-        if not provider_config:
-            return base_provider
-        return provider_class.model_validate(
-            {
-                **base_provider.model_dump(mode="python", round_trip=True),
-                **provider_config,
-            },
+        package_names = cached_record.get("resolved_provider_package_names")
+        package_bin = cached_record.get("bin_name")
+        has_package_identity = (
+            isinstance(package_bin, str)
+            and isinstance(package_names, list)
+            and bool(package_names)
+            and all(isinstance(name, str) and name for name in package_names)
         )
+        if provider_config:
+            provider = provider_class.model_validate(
+                {
+                    **base_provider.model_dump(mode="python", round_trip=True),
+                    **provider_config,
+                },
+            )
+        elif has_package_identity:
+            provider = base_provider.model_copy()
+        else:
+            return base_provider
+        if (
+            has_package_identity
+            and isinstance(package_bin, str)
+            and isinstance(package_names, list)
+        ):
+            # A projection names one binary's package, not the provider's
+            # packages for other binaries (including its runtime dependencies).
+            provider._cached_package_identity = (
+                package_bin,
+                cast(tuple[str, ...], tuple(package_names)),
+            )
+        return provider
 
     def get_cache_info(
         self,
@@ -1235,6 +1265,7 @@ class BinProvider(BaseModel):
                 "resolved_provider_name": resolved_provider_name,
                 **self._provider_cache_fields(
                     self._resolved_provider_from_cache_record(cached_record),
+                    bin_name=bin_name,
                 ),
                 "bin_name": str(bin_name),
                 "abspath": original_abspath,
@@ -1367,7 +1398,9 @@ class BinProvider(BaseModel):
             "provider_name": self.name,
             "resolved_provider_name": resolved_provider_name or self.name,
             **self._provider_cache_fields(
-                resolved_provider, package_names=package_names
+                resolved_provider,
+                bin_name=bin_name,
+                package_names=package_names,
             ),
             "bin_name": str(bin_name),
             "abspath": original_abspath,
@@ -2516,6 +2549,12 @@ class BinProvider(BaseModel):
         """Return package/distribution names, separate from logical artifact names."""
         if self.package_names:
             return self.package_names
+        if (
+            install_args is None
+            and self._cached_package_identity is not None
+            and self._cached_package_identity[0] == str(bin_name)
+        ):
+            return self._cached_package_identity[1]
         names: list[str] = []
         for install_arg in install_args or self.get_install_args(bin_name, quiet=True):
             name = self._package_name_from_install_arg(install_arg)

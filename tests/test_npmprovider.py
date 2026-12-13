@@ -32,6 +32,14 @@ class TestNpmProvider:
         assert installed.loaded_abspath is not None
         assert installed.loaded_version == SemVer("3.1.1")
         original_bytes = installed.loaded_abspath.read_bytes()
+        installed_provider = installed.loaded_binprovider
+        assert isinstance(installed_provider, NpmProvider)
+        original_runtime = {
+            (dependency.name, dependency.loaded_abspath)
+            for dependency in installed_provider.depends_on_binaries()
+            if dependency.name in {"node", "npm"}
+        }
+        assert {name for name, _ in original_runtime} == {"node", "npm"}
         result = installed.exec(cmd=("--version",), quiet=True)
         assert result.returncode == 0, result.stderr
         assert "Usage:" in result.stdout
@@ -54,7 +62,18 @@ class TestNpmProvider:
         assert reloaded.loaded_version == SemVer("3.1.1")
         assert reloaded.loaded_abspath == projected
         assert projected.read_bytes() == original_bytes
-        assert reloaded.exec(cmd=("--help",), quiet=True).returncode == 0
+        reloaded_provider = reloaded.loaded_binprovider
+        assert isinstance(reloaded_provider, NpmProvider)
+        # The scoped package identity must not be used to validate unrelated
+        # Node/npm cache entries; the existing launcher retains its runtime.
+        assert {
+            (dependency.name, dependency.loaded_abspath)
+            for dependency in reloaded_provider.depends_on_binaries()
+            if dependency.name in {"node", "npm"}
+        } == original_runtime
+        help_result = reloaded.exec(cmd=("--help",), quiet=True)
+        assert help_result.returncode == 0, help_result.stderr
+        assert "Usage:" in help_result.stdout
 
         explicit = NpmProvider(install_root=npm_root).get_provider_with_overrides(
             overrides={"mercury-parser": {"version": "9.8.7"}},

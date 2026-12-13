@@ -356,8 +356,11 @@ def test_env_deps_from_preserves_pnpm_package_launcher_execution(
     assert provider._projection_cache_record(unrelated, binary_name) is None
 
     cli_args = ["--version"] if binary_name == "zx" else []
+    exec_env = dict(os.environ)
+    apply_exec_env(payload, exec_env)
     execution = subprocess.run(
         [str(projected), *cli_args],
+        env=exec_env,
         check=False,
         capture_output=True,
         text=True,
