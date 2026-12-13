@@ -28,11 +28,33 @@ concurrency:
 
 jobs:
   precheck:
-    if: github.event_name != 'schedule' && inputs.platform != 'macos'
-    runs-on: ubuntu-26.04
+    needs: discover-tests
+    if: ${{ !cancelled() && github.event_name != 'schedule' && inputs.platform != 'macos' }}
+    runs-on: >-
+      ${{ github.repository == 'ArchiveBox/abxpkg' && github.ref == 'refs/heads/main' &&
+          (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
+          needs.discover-tests.result == 'success' &&
+          fromJSON(needs.discover-tests.outputs.runner) || 'ubuntu-26.04' }}
     timeout-minutes: 20
+    env:
+      REQUIRE_LOCAL_PROXY: >-
+        ${{ github.repository == 'ArchiveBox/abxpkg' && github.ref == 'refs/heads/main' &&
+            (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
 
     steps:
+    - name: Require a local runner for protected dependency downloads
+      if: env.REQUIRE_LOCAL_PROXY == 'true' && runner.environment != 'self-hosted'
+      run: |
+        echo '::error::No authorized local CI runner selected for archivebox-proxy dependency downloads.'
+        exit 1
+
+    - name: Set up archivebox-proxy
+      if: env.REQUIRE_LOCAL_PROXY == 'true' && runner.environment == 'self-hosted'
+      uses: ArchiveBox/monorepo/.github/actions/setup-archivebox-proxy@f91164d859e94809c97b1df8d0d45bac01fb89d3
+      with:
+        proxy: ${{ vars.ARCHIVEBOX_PROXY_LAN_URL }}
+        ca: ${{ vars.ARCHIVEBOX_PROXY_CA }}
+
     - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
     - name: Setup Python
