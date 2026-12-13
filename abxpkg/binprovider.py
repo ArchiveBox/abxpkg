@@ -795,9 +795,14 @@ class BinProvider(BaseModel):
         return True
 
     @staticmethod
-    def _provider_cache_fields(provider: "BinProvider | None") -> dict[str, str | None]:
+    def _provider_cache_fields(
+        provider: "BinProvider | None",
+        *,
+        package_names: tuple[str, ...] = (),
+    ) -> dict[str, object]:
         if provider is None:
             return {}
+        package_names = package_names or provider.package_names
         # None means ambient/global discovery, not the provider's default
         # managed root. Omitting it changes ownership and PATH on cache reads.
         return {
@@ -808,6 +813,11 @@ class BinProvider(BaseModel):
             "resolved_provider_bin_dir": str(provider.bin_dir)
             if provider.bin_dir is not None
             else None,
+            **(
+                {"resolved_provider_package_names": list(package_names)}
+                if package_names
+                else {}
+            ),
         }
 
     def _resolved_provider_from_cache_record(
@@ -830,6 +840,11 @@ class BinProvider(BaseModel):
             base_provider = provider_class()
 
         provider_config: dict[str, object] = {}
+        package_names = cached_record.get("resolved_provider_package_names")
+        if isinstance(package_names, list) and all(
+            isinstance(name, str) and name for name in package_names
+        ):
+            provider_config["package_names"] = tuple(package_names)
         resolved_install_root = cached_record.get("resolved_provider_install_root")
         if isinstance(resolved_install_root, str) and resolved_install_root:
             provider_config["install_root"] = Path(resolved_install_root)
@@ -1331,6 +1346,16 @@ class BinProvider(BaseModel):
         primary_fingerprint = fingerprints[0]
         cache_context = self._cache_context(bin_name)
         cache_context_hash = self._cache_context_hash(bin_name, cache_context)
+        # An env launcher can be named differently from its owner's package.
+        # Retain the installed package identity for the next metadata check,
+        # not the full set of installer options.
+        package_names = (
+            resolved_provider.get_package_names(bin_name)
+            if cache_kind == "projection"
+            and resolved_provider is not None
+            and resolved_provider.name != self.name
+            else ()
+        )
         record: dict[str, object] = {
             "fingerprint": fingerprints,
             "cache_context": cache_context,
@@ -1341,7 +1366,9 @@ class BinProvider(BaseModel):
             "cache_kind": cache_kind,
             "provider_name": self.name,
             "resolved_provider_name": resolved_provider_name or self.name,
-            **self._provider_cache_fields(resolved_provider),
+            **self._provider_cache_fields(
+                resolved_provider, package_names=package_names
+            ),
             "bin_name": str(bin_name),
             "abspath": original_abspath,
             "install_args": list(
@@ -1373,6 +1400,7 @@ class BinProvider(BaseModel):
                 "loaded_euid",
                 "provider_name",
                 "resolved_provider_name",
+                "resolved_provider_package_names",
                 "bin_name",
                 "abspath",
                 "install_args",

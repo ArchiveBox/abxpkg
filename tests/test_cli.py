@@ -283,24 +283,36 @@ def test_env_deps_from_projects_managed_pnpm_before_export(tmp_path, test_machin
     )
 
 
-def test_env_deps_from_preserves_pnpm_package_launcher_execution(tmp_path):
+@pytest.mark.parametrize(
+    ("binary_name", "package_name", "expected_version"),
+    [
+        ("zx", "zx", "8.8.5"),
+        ("mercury-parser", "@jocmp/mercury-parser", "3.1.2"),
+    ],
+)
+def test_env_deps_from_preserves_pnpm_package_launcher_execution(
+    tmp_path,
+    binary_name,
+    package_name,
+    expected_version,
+):
     lib_dir = tmp_path / "lib"
-    package_root = lib_dir / "pnpm" / "packages" / "zx"
+    package_root = lib_dir / "pnpm" / "packages" / binary_name
     config_path = tmp_path / "config.json"
     config_path.write_text(
         json.dumps(
             {
-                "properties": {"ZX_BINARY": {"default": "zx"}},
+                "properties": {"TEST_BINARY": {"default": binary_name}},
                 "required_binaries": [
                     {
-                        "name": "{ZX_BINARY}",
+                        "name": "{TEST_BINARY}",
                         "binproviders": ["env", "pnpm"],
-                        "min_version": "8.8.5",
+                        "min_version": expected_version,
                         "min_release_age": 0,
                         "overrides": {
                             "pnpm": {
                                 "install_root": str(package_root),
-                                "install_args": ["zx@8.8.5"],
+                                "install_args": [f"{package_name}@{expected_version}"],
                                 "postinstall_scripts": True,
                             },
                         },
@@ -321,18 +333,41 @@ def test_env_deps_from_preserves_pnpm_package_launcher_execution(tmp_path):
 
     assert proc.returncode == 0, proc.stderr
     payload = json.loads(proc.stdout)
-    projected = Path(payload["ZX_BINARY"])
-    assert projected == lib_dir / "env" / "bin" / "zx"
+    projected = Path(payload["TEST_BINARY"])
+    assert projected == lib_dir / "env" / "bin" / binary_name
 
-    version = subprocess.run(
-        [str(projected), "--version"],
+    # A hook feeds the env command's absolute path back as its dependency name.
+    # It must keep the same owner and version as a bare-name lookup.
+    provider = EnvProvider(install_root=lib_dir / "env")
+    original_link = projected.lstat()
+    for name in (binary_name, str(projected)):
+        loaded = provider.load(name, no_cache=True)
+        assert loaded is not None
+        assert loaded.loaded_abspath == projected
+        assert str(loaded.loaded_version) == expected_version
+        assert loaded.loaded_binprovider is not None
+        assert loaded.loaded_binprovider.name == "pnpm"
+
+    assert projected.lstat().st_ino == original_link.st_ino
+
+    unrelated = tmp_path / binary_name
+    unrelated.symlink_to(projected.resolve(strict=True))
+    assert provider._projection_cache_record(projected, str(unrelated)) is None
+    assert provider._projection_cache_record(unrelated, binary_name) is None
+
+    cli_args = ["--version"] if binary_name == "zx" else []
+    execution = subprocess.run(
+        [str(projected), *cli_args],
         check=False,
         capture_output=True,
         text=True,
         timeout=30,
     )
-    assert version.returncode == 0, version.stderr
-    assert version.stdout.strip() == "8.8.5"
+    assert execution.returncode == 0, execution.stderr
+    if binary_name == "zx":
+        assert execution.stdout.strip() == expected_version
+    else:
+        assert "Mercury Parser extracts semantic content" in execution.stdout
 
 
 def test_script_deps_from_loads_cached_binary_before_installing(tmp_path):
