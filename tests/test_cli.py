@@ -2549,9 +2549,14 @@ def test_env_delta_keeps_scalar_values_whole_and_only_compacts_path_entries():
         "NODE_PATH": "/vendor/node-next",
     }
     assert cli_module.render_env_delta_values(base, final) == expected
+    activation = {**expected, "PATH": final["PATH"]}
     assert cli_module.render_activate_lines(base, final, shell="fish") == [
-        f"set -x {key} {value}" for key, value in expected.items()
+        f"set -x {key} {value}" for key, value in activation.items()
     ]
+    for shell in ("bash", "zsh"):
+        assert cli_module.render_activate_lines(base, final, shell=shell) == [
+            f"export {key}={value}" for key, value in activation.items()
+        ]
 
 
 def test_render_env_assignment_lines_uses_shell_safe_double_quotes():
@@ -2867,14 +2872,33 @@ def test_activate_command_can_be_evaled_for_installable_pip_binary(tmp_path):
     env = {
         key: value for key, value in os.environ.items() if not key.startswith("ABXPKG_")
     }
+    cli = (str(_abxpkg_executable()), f"--lib={tmp_path}", "--binproviders=pip")
+    env["PATH"] = os.pathsep.join(("/usr/bin", "/bin"))
+    resolved = subprocess.run(
+        [*cli, "env", "--json", "--install", "black"],
+        capture_output=True,
+        check=True,
+        text=True,
+        env=env,
+        timeout=900,
+    )
+    runtime = json.loads(resolved.stdout)
+    managed_bin = Path(runtime["VIRTUAL_ENV"], "bin").resolve()
+    paths = runtime["PATH"].split(os.pathsep)
+    assert managed_bin in {Path(entry).resolve() for entry in paths if entry}
+    # Start a shell with those actual inherited entries, before the managed
+    # bin directory is prepended by activation.
+    env["PATH"] = os.pathsep.join(
+        entry for entry in paths if entry and Path(entry).resolve() != managed_bin
+    )
     command = (
-        f'eval "$({shlex.quote(str(_abxpkg_executable()))} '
-        f"--lib={shlex.quote(str(tmp_path))} "
-        '--binproviders=pip activate --install black)"; '
-        "black --version"
+        'original_uname="$(command -v uname)"; '
+        '[[ -n "$original_uname" ]] && '
+        f'eval "$({shlex.join((*cli, "activate", "black"))})" && '
+        'black --version && [[ "$(command -v uname)" == "$original_uname" ]]'
     )
     proc = subprocess.run(
-        ["bash", "-lc", command],
+        ["bash", "-c", command],
         capture_output=True,
         check=False,
         text=True,

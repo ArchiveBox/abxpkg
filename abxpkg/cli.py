@@ -1217,13 +1217,11 @@ def resolve_script_exec(
     return _cached_script_target(script_parsed, exec_env, os.path.realpath(cwd))
 
 
-def _render_env_delta_value(
+def _compact_env_path_delta(
     key: str,
     before: str | None,
     after: str,
-) -> str | None:
-    if before == after:
-        return None
+) -> str:
     # Scalars such as NODE_BINARY must stay executable filenames. Only
     # compress changes that add complete path entries to a path-list variable.
     if before and key in {"PATH", "NODE_PATH", "PYTHONPATH"}:
@@ -1237,12 +1235,16 @@ def _render_env_delta_value(
 def render_env_delta_values(
     base_env: dict[str, str],
     final_env: dict[str, str],
+    *,
+    compact_paths: bool = True,
 ) -> dict[str, str]:
-    changed_values: dict[str, str] = {}
-    for key, value in final_env.items():
-        rendered = _render_env_delta_value(key, base_env.get(key), value)
-        if rendered is not None:
-            changed_values[key] = rendered
+    changed_values = {
+        key: _compact_env_path_delta(key, base_env.get(key), value)
+        if compact_paths
+        else value
+        for key, value in final_env.items()
+        if base_env.get(key) != value
+    }
 
     ordered_keys = [
         *(["VIRTUAL_ENV"] if "VIRTUAL_ENV" in changed_values else []),
@@ -1257,6 +1259,7 @@ def render_env_assignment_lines(
     final_env: dict[str, str],
     *,
     prefix: str = "",
+    compact_paths: bool = True,
 ) -> list[str]:
     def render_assignment_value(value: str) -> str:
         if value and re.fullmatch(r"[A-Za-z0-9_./,:@%+=-]+", value):
@@ -1272,7 +1275,9 @@ def render_env_assignment_lines(
         )
         return f'"{escaped}"'
 
-    changed_values = render_env_delta_values(base_env, final_env)
+    changed_values = render_env_delta_values(
+        base_env, final_env, compact_paths=compact_paths
+    )
     return [
         f"{prefix}{key}={render_assignment_value(changed_values[key])}"
         for key in changed_values

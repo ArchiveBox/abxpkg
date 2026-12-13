@@ -1604,8 +1604,12 @@ def render_activate_lines(
 ) -> list[str]:
     assert shell in _ACTIVATE_SHELL_NAMES
 
+    # A sourced assignment replaces the path list; a compact env delta
+    # would remove inherited tools and may introduce an empty search entry.
     if shell in {"bash", "zsh"}:
-        return render_env_assignment_lines(base_env, final_env, prefix="export ")
+        return render_env_assignment_lines(
+            base_env, final_env, prefix="export ", compact_paths=False
+        )
 
     def render_fish_value(value: str) -> str:
         if value and re.fullmatch(r"[A-Za-z0-9_./,:@%+=-]+", value):
@@ -1620,7 +1624,7 @@ def render_activate_lines(
         )
         return f'"{escaped}"'
 
-    changed_values = render_env_delta_values(base_env, final_env)
+    changed_values = render_env_delta_values(base_env, final_env, compact_paths=False)
     return [
         f"set -x {key} {render_fish_value(value)}"
         for key, value in changed_values.items()
