@@ -1218,23 +1218,19 @@ def resolve_script_exec(
 
 
 def _render_env_delta_value(
+    key: str,
     before: str | None,
     after: str,
 ) -> str | None:
     if before == after:
         return None
-    if before:
-        if after.endswith(before):
-            prefix = after[: -len(before)]
-            if prefix:
-                return prefix
-        if after.startswith(before):
-            suffix = after[len(before) :]
-            if suffix:
-                # A path suffix already starts with its separator. Adding a
-                # second colon creates an empty entry when applying the delta,
-                # which can unintentionally add the current directory to PATH.
-                return suffix if suffix.startswith(":") else f":{suffix}"
+    # Scalars such as NODE_BINARY must stay executable filenames. Only
+    # compress changes that add complete path entries to a path-list variable.
+    if before and key in {"PATH", "NODE_PATH", "PYTHONPATH"}:
+        if after.endswith(os.pathsep + before):
+            return after[: -len(before)]
+        if after.startswith(before + os.pathsep):
+            return after[len(before) :]
     return after
 
 
@@ -1244,7 +1240,7 @@ def render_env_delta_values(
 ) -> dict[str, str]:
     changed_values: dict[str, str] = {}
     for key, value in final_env.items():
-        rendered = _render_env_delta_value(base_env.get(key), value)
+        rendered = _render_env_delta_value(key, base_env.get(key), value)
         if rendered is not None:
             changed_values[key] = rendered
 

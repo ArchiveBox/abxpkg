@@ -2516,6 +2516,44 @@ def test_env_command_layers_dependency_config_defaults(tmp_path):
     assert Path(payload["PYTHON_BINARY"]).is_file()
 
 
+def test_env_binary_alias_is_the_full_executable_path(tmp_path):
+    config = tmp_path / "plugin.json"
+    config.write_text(
+        json.dumps(
+            {"required_binaries": [{"name": "{PYTHON_BINARY}", "binproviders": "env"}]},
+        ),
+    )
+    proc = _run_abxpkg_cli(
+        f"--lib={tmp_path / 'lib'}",
+        "env",
+        "--json",
+        f"--deps-from={config}:required_binaries",
+        env_overrides={"PYTHON_BINARY": "python3"},
+    )
+    assert proc.returncode == 0, proc.stderr
+    executable = Path(json.loads(proc.stdout)["PYTHON_BINARY"])
+    assert executable.is_file() and os.access(executable, os.X_OK), executable
+    assert subprocess.check_output([executable, "-c", "print(42)"], text=True) == "42\n"
+
+
+def test_env_delta_keeps_scalar_values_whole_and_only_compacts_path_entries():
+    base = {"PATH": "/system/bin", "NODE_PATH": "/vendor/node", "NODE_BINARY": "node"}
+    final = {
+        "PATH": "/managed/bin:/system/bin",
+        "NODE_PATH": "/vendor/node-next",
+        "NODE_BINARY": "/managed/bin/node",
+    }
+    expected = {
+        "PATH": "/managed/bin:",
+        "NODE_BINARY": "/managed/bin/node",
+        "NODE_PATH": "/vendor/node-next",
+    }
+    assert cli_module.render_env_delta_values(base, final) == expected
+    assert cli_module.render_activate_lines(base, final, shell="fish") == [
+        f"set -x {key} {value}" for key, value in expected.items()
+    ]
+
+
 def test_render_env_assignment_lines_uses_shell_safe_double_quotes():
     lines = cli_module.render_env_assignment_lines(
         base_env={},

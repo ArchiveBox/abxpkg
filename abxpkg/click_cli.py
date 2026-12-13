@@ -41,7 +41,6 @@ from .cli import (
     warm_run_context,
     render_env_delta_values,
     render_env_assignment_lines,
-    _render_env_delta_value,
 )
 
 if TYPE_CHECKING:
@@ -1621,19 +1620,10 @@ def render_activate_lines(
         )
         return f'"{escaped}"'
 
-    changed_values: dict[str, str] = {}
-    for key, value in final_env.items():
-        rendered = _render_env_delta_value(base_env.get(key), value)
-        if rendered is not None:
-            changed_values[key] = rendered
-
-    ordered_keys = [
-        *(["VIRTUAL_ENV"] if "VIRTUAL_ENV" in changed_values else []),
-        *(["PATH"] if "PATH" in changed_values else []),
-        *sorted(key for key in changed_values if key not in {"VIRTUAL_ENV", "PATH"}),
-    ]
+    changed_values = render_env_delta_values(base_env, final_env)
     return [
-        f"set -x {key} {render_fish_value(changed_values[key])}" for key in ordered_keys
+        f"set -x {key} {render_fish_value(value)}"
+        for key, value in changed_values.items()
     ]
 
 
