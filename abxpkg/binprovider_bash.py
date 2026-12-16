@@ -5,6 +5,7 @@ __package__ = "abxpkg"
 import os
 import shlex
 import sys
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, ClassVar, Self
 
@@ -32,6 +33,7 @@ from .logging import format_subprocess_output
 # Ultimate fallback when neither the constructor arg nor
 # ``ABXPKG_BASH_ROOT`` nor ``ABXPKG_LIB_DIR`` is set.
 DEFAULT_BASH_ROOT = DEFAULT_ABXPKG_LIB_DIR / "bash"
+_FALLBACK_VERSION = "0.0.1"
 
 
 class BashProvider(EnvProvider):
@@ -180,8 +182,21 @@ class BashProvider(EnvProvider):
             fallback = self._literal_override_value(bin_name, "version")
             if fallback is not None:
                 return str(fallback)
-            return "0.0.1"
+            return _FALLBACK_VERSION
         return None
+
+    def cached_binary_state_mismatch(
+        self,
+        bin_name: BinName,
+        cached_record: Mapping[str, object],
+    ) -> bool:
+        # A failed version probe can leave the shell fallback cached even
+        # after the executable recovers. Its fingerprint won't change, so
+        # check the binary again unless this version was explicitly declared.
+        return (
+            cached_record.get("loaded_version") == _FALLBACK_VERSION
+            and self._literal_override_value(bin_name, "version") is None
+        )
 
     @remap_kwargs({"packages": "install_args"})
     def default_install_handler(

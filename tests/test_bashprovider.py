@@ -1,7 +1,8 @@
+import subprocess
 import tempfile
 from pathlib import Path
 
-from abxpkg import BashProvider, Binary
+from abxpkg import BashProvider, Binary, SemVer
 
 
 BASH_ZX_INSTALL = (
@@ -11,6 +12,36 @@ BASH_ZX_INSTALL = (
 
 
 class TestBashProvider:
+    def test_reprobe_cached_version_after_timeout(self, test_machine, tmp_path):
+        executable = tmp_path / "bin" / "bash"
+        executable.parent.mkdir()
+        executable.symlink_to(test_machine.require_tool("bash"))
+        provider = BashProvider(install_root=tmp_path)
+        expected = SemVer.parse(
+            subprocess.check_output([executable, "--version"], text=True),
+        )
+        assert expected is not None
+
+        # A timed-out probe left a fallback version beside an unchanged
+        # executable. Reproduce that cache entry with the real provider.
+        fallback = provider.bash_version_handler("bash", abspath=executable, timeout=0)
+        assert fallback == "0.0.1"
+        sha256 = provider.get_sha256("bash", abspath=executable)
+        assert sha256 is not None
+        provider.write_cached_binary("bash", executable, SemVer(fallback), sha256)
+
+        loaded = Binary(
+            name="bash",
+            binproviders=[provider],
+            min_version=expected,
+            max_version=expected,
+        ).load()
+        assert loaded.loaded_version == expected
+        assert loaded.loaded_abspath == executable
+        cached = provider.load_cached_binary("bash", executable)
+        assert cached is not None
+        assert cached.loaded_version == expected
+
     def test_install_root_alias_without_explicit_bin_dir_uses_root_bin(
         self,
         test_machine,
