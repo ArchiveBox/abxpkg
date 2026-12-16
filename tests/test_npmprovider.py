@@ -31,6 +31,19 @@ class TestNpmProvider:
         assert installed is not None
         assert installed.loaded_abspath is not None
         assert installed.loaded_version == SemVer("3.1.1")
+        # An externally installed command on PATH has no projection metadata.
+        # It still needs to work without bootstrapping a second npm installation.
+        host = EnvProvider(
+            install_root=tmp_path / "host" / "env",
+            PATH=str(installed.loaded_abspath.parent),
+        ).load(
+            "mercury-parser",
+            no_cache=True,
+        )
+        assert host is not None
+        assert host.loaded_version == SemVer("3.1.1")
+        assert host.loaded_abspath is not None
+        assert host.loaded_abspath.resolve() == installed.loaded_abspath.resolve()
         original_bytes = installed.loaded_abspath.read_bytes()
         installed_provider = installed.loaded_binprovider
         assert isinstance(installed_provider, NpmProvider)

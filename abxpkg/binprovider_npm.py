@@ -5,6 +5,7 @@ __package__ = "abxpkg"
 import os
 import sys
 import json
+import shlex
 
 from pathlib import Path
 from typing import ClassVar, Self
@@ -822,6 +823,58 @@ class NpmProvider(BinProvider):
             pass
         return None
 
+    @staticmethod
+    def package_bin(launcher: Path) -> tuple[Path, SemVer, Path] | None:
+        """Find the npm bin entry, version and declaring manifest without running npm."""
+        executable = launcher.resolve()
+        # npm usually symlinks the CLI. Nix wraps it with the packaged Node
+        # interpreter instead. Inspect the wrapper for metadata only, leaving
+        # the original interpreter and environment intact when executing it.
+        if executable.parent.name == "bin":
+            modules = executable.parent.parent / "lib" / "node_modules"
+            if modules.is_dir():
+                try:
+                    with executable.open("rb") as f:
+                        if f.read(2) != b"#!":
+                            return None
+                        lines = f.read(65536).decode().splitlines()
+                    for line in lines:
+                        if not line.startswith("exec "):
+                            continue
+                        argv = shlex.split(line)
+                        if (
+                            len(argv) == 4
+                            and Path(argv[1]).name == "node"
+                            and argv[3] == "$@"
+                        ):
+                            script = Path(argv[2]).resolve()
+                            if script.is_relative_to(modules) and script.is_file():
+                                executable = script
+                        break
+                except (OSError, ValueError):
+                    return None
+
+        # Env projections retain the executable, not its install arguments.
+        # Require a matching bin entry so an enclosing project's version
+        # cannot be mistaken for the installed tool's version.
+        for parent in executable.parents:
+            try:
+                info = json.loads((parent / "package.json").read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if not isinstance(info, dict) or not isinstance(info.get("version"), str):
+                continue
+            bins = info.get("bin", {})
+            entries = bins.values() if isinstance(bins, dict) else [bins]
+            if any(
+                isinstance(entry, str) and (parent / entry).resolve() == executable
+                for entry in entries
+            ):
+                version = SemVer.parse(info["version"])
+                if version:
+                    return executable, version, parent / "package.json"
+        return None
+
     def default_version_handler(
         self,
         bin_name: BinName,
@@ -841,39 +894,11 @@ class NpmProvider(BinProvider):
         except ValueError:
             pass
 
-        # Env projections retain the executable and owner, not install_args.
-        # Recover scoped package identity from its declared bin entry instead
-        # of guessing that the executable name is also the npm package name.
         candidate = abspath or bin_abspath(bin_name, PATH=self.PATH)
         if candidate is not None:
-            executable = Path(candidate).resolve()
-            for parent in executable.parents:
-                try:
-                    package_info = json.loads(
-                        (parent / "package.json").read_text(encoding="utf-8"),
-                    )
-                except (OSError, json.JSONDecodeError):
-                    continue
-                if not isinstance(package_info, dict):
-                    continue
-                package_version = package_info.get("version")
-                if not isinstance(package_version, str):
-                    continue
-                package_bins = package_info.get("bin", {})
-                entries = (
-                    [package_bins]
-                    if isinstance(package_bins, str)
-                    else list(package_bins.values())
-                    if isinstance(package_bins, dict)
-                    else []
-                )
-                if any(
-                    isinstance(entry, str) and (parent / entry).resolve() == executable
-                    for entry in entries
-                ):
-                    version = SemVer.parse(package_version)
-                    if version:
-                        return version
+            package = self.package_bin(Path(candidate))
+            if package is not None:
+                return package[1]
 
         try:
             npm_abspath = self.INSTALLER_BINARY(no_cache=no_cache).loaded_abspath

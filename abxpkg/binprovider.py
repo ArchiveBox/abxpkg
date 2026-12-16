@@ -4891,6 +4891,16 @@ class EnvProvider(BinProvider):
         # PATH entry appears, disappears, moves, or changes without probes.
         cache_info["fingerprint_paths"].extend(self._host_candidates(bin_name))
 
+        # npm updates can change just package.json. A warm projection must
+        # not keep reporting the old version of an unchanged bin script.
+        target = cache_info["fingerprint_paths"][0]
+        if "node_modules" in target.parts:
+            from .binprovider_npm import NpmProvider
+
+            package = NpmProvider.package_bin(target)
+            if package is not None:
+                cache_info["fingerprint_paths"].append(package[2])
+
         # An installer can update its version metadata without changing the
         # launcher itself (for example Homebrew's repository update).
         from . import PROVIDER_CLASS_BY_INSTALLER_BIN
@@ -4996,13 +5006,24 @@ class EnvProvider(BinProvider):
                 no_cache=no_cache,
                 **context,
             )
-        return super().default_version_handler(
-            bin_name,
-            abspath=abspath,
-            timeout=timeout,
-            no_cache=no_cache,
-            **context,
-        )
+        try:
+            return super().default_version_handler(
+                bin_name,
+                abspath=abspath,
+                timeout=timeout,
+                no_cache=no_cache,
+                **context,
+            )
+        except ValueError:
+            # Host-installed Node CLIs such as Mercury print usage for every
+            # version flag. Use only metadata tied to this exact executable.
+            from .binprovider_npm import NpmProvider
+
+            if abspath is not None:
+                package = NpmProvider.package_bin(Path(abspath))
+                if package is not None:
+                    return package[1]
+            raise
 
     def _is_managed_by_other_provider(
         self,
