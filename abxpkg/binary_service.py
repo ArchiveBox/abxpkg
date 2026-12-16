@@ -518,9 +518,15 @@ class BinaryService:
         try:
             loaded = await asyncio.to_thread(self._load, event)
         except BinaryLoadError:
-            loaded = None
-        if loaded is not None and loaded.loaded_abspath:
-            return await self._emit_binary_event(event, loaded)
+            # An installed package may still need dependency reconciliation.
+            pass
+        else:
+            # _load returns None for a missing or unusable explicit path.
+            # Its basename is not a request to install a replacement package.
+            if loaded is None:
+                return None
+            if loaded.loaded_abspath:
+                return await self._emit_binary_event(event, loaded)
 
         auto_install = (
             self.auto_install if event.auto_install is None else event.auto_install
