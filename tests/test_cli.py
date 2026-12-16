@@ -5163,6 +5163,39 @@ def test_env_playwright_dependency_probes_explicit_path_before_root_exists(tmp_p
     assert not (lib / "pnpm").exists()
 
 
+def test_run_script_uses_configured_interpreter(tmp_path):
+    config = tmp_path / "config.json"
+    config.write_text(
+        json.dumps(
+            {
+                "properties": {"RUNTIME_BINARY": {"default": "python3"}},
+                "required_binaries": [
+                    {"name": "{RUNTIME_BINARY}", "binproviders": "env"},
+                ],
+            },
+        ),
+    )
+    script = tmp_path / "executable.py"
+    script.write_text(
+        "# /// script\n# ///\nimport sys, os\nprint(sys.executable)\nprint(os.environ['RUNTIME_BINARY'])\n",
+    )
+    for name in ("first", "first", "second"):
+        interpreter = tmp_path / name
+        if not interpreter.exists():
+            interpreter.symlink_to(sys.executable)
+        result = _run_abxpkg_cli(
+            f"--lib={tmp_path / 'lib'}",
+            "run",
+            "--script",
+            f"--deps-from={config}:required_binaries",
+            "python3",
+            str(script),
+            env_overrides={"RUNTIME_BINARY": str(interpreter)},
+        )
+        assert result.returncode == 0, result.stderr
+        assert result.stdout.splitlines()[-2:] == [str(interpreter)] * 2
+
+
 def test_run_script_dependency_uses_explicit_host_abspath(tmp_path):
     """Absolute dependency names must resolve through env before any fallback."""
     lib = tmp_path / "lib"

@@ -212,6 +212,8 @@ class NixProvider(BinProvider):
         return Path(self.get_pw_record(self.EUID).pw_dir) / ".nix-profile" / "bin"
 
     def INSTALLER_BINARY(self, no_cache: bool = False, *, install: bool = False):
+        if configured := self._configured_installer_binary(no_cache):
+            return configured
         if not no_cache and self._INSTALLER_BINARY and self._INSTALLER_BINARY.is_valid:
             return self._INSTALLER_BINARY
 
@@ -221,15 +223,6 @@ class NixProvider(BinProvider):
             self._user_nix_bin_dir(),
             PATH=env_provider.PATH,
         )
-        env_var = f"{self.INSTALLER_BIN.upper()}_BINARY"
-        manual = os.environ.get(env_var)
-        if manual and os.path.isabs(manual) and Path(manual).is_file():
-            env_provider.PATH = env_provider._merge_PATH(
-                str(Path(manual).parent),
-                PATH=env_provider.PATH,
-                prepend=True,
-            )
-
         loaded = env_provider.load(bin_name=self.INSTALLER_BIN, no_cache=no_cache)
         if loaded and loaded.loaded_abspath:
             return self._cache_installer_binary(loaded)

@@ -89,6 +89,28 @@ class Binary(ShallowBinary):
     # is_script
     # is_valid: see below
 
+    @model_validator(mode="before")
+    @classmethod
+    def preserve_explicit_path(cls, data: Any) -> Any:
+        # BinName reduces paths to basenames. Capture the requested launcher
+        # first, without resolving symlinks (venvs and package wrappers rely
+        # on their launch path). Never mutate a caller's provider defaults.
+        if not isinstance(data, dict):
+            return data
+        name = data.get("name")
+        if not isinstance(name, str) or not name.startswith(("/", "./", "../", "~/")):
+            return data
+        path = Path(name).expanduser().absolute()
+        overrides = dict(data.get("overrides") or {})
+        for provider in data.get("binproviders", [DEFAULT_PROVIDER]) or ():
+            if not isinstance(provider, BinProvider):
+                return data
+            overrides[provider.name] = {
+                **overrides.get(provider.name, {}),
+                **provider.explicit_abspath_overrides(path)[provider.name],
+            }
+        return {**data, "name": path.name, "overrides": overrides}
+
     @model_validator(mode="after")
     def validate_model(self) -> Self:
         assert self.binproviders, f"No providers were given for package {self.name}"

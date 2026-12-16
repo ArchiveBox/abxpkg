@@ -567,16 +567,12 @@ class PnpmProvider(BinProvider):
             os.replace(executable, target)
 
     def INSTALLER_BINARY(self, no_cache: bool = False, *, install: bool = False):
+        if configured := self._configured_installer_binary(no_cache):
+            self._cache_node_runtime(no_cache=no_cache)
+            return configured
         cached = self._cached_installer_binary(no_cache=no_cache)
         if cached is not None:
             return cached
-
-        env_var = f"{self.INSTALLER_BIN.upper()}_BINARY"
-        manual = os.environ.get(env_var)
-        if manual and os.path.isabs(manual) and Path(manual).is_file():
-            loaded = self._load_installer_at(Path(manual), no_cache=no_cache)
-            if loaded is not None:
-                return loaded
 
         host_installer = bin_abspath(
             self.INSTALLER_BIN,

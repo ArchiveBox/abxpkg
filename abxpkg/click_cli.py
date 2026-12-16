@@ -369,14 +369,6 @@ def build_binary(binary_name: str, options: CliOptions, *, dry_run: bool) -> Bin
         install_timeout=options.install_timeout,
         version_timeout=options.version_timeout,
     )
-    explicit_abspath = Path(binary_name).expanduser()
-    if explicit_abspath.is_absolute():
-        for provider in providers:
-            inferred_overrides = merge_binary_overrides(
-                inferred_overrides,
-                provider.explicit_abspath_overrides(explicit_abspath),
-            )
-
     binary_kwargs: dict[str, Any] = {
         "name": binary_name,
         "binproviders": providers,
@@ -1520,7 +1512,7 @@ def resolve_script_runtime_binary(
             return binary
         except click.ClickException:
             continue
-    if not install_missing:
+    if not install_missing or binary_name.startswith(("/", "./", "../", "~/")):
         raise click.ClickException(
             f"abxpkg: {binary_name}: binary could not be loaded",
         )
@@ -2153,6 +2145,7 @@ def _prepare_script_execution(
 
     runtime_binproviders: list[BinProvider] = []
     resolved_script_binaries: list[tuple[str, Path, BinProvider]] = []
+    runtime_name = binary_name
     binary_env_key: str | None = None
     binary_options = run_options
 
@@ -2220,7 +2213,12 @@ def _prepare_script_execution(
         else:
             continue
 
-        if dep_name == binary_name:
+        # Hydration can replace a schema's interpreter name with a renamed
+        # executable. Match the same declaration as the cached script path.
+        if dep_name == binary_name or (
+            isinstance(dep, dict) and dep.get("_abxpkg_declared_name") == binary_name
+        ):
+            runtime_name = dep_name
             if not isinstance(dep, dict):
                 continue
             if dep.get("_abxpkg_env_key"):
@@ -2255,6 +2253,22 @@ def _prepare_script_execution(
         if dep_binary.loaded_binprovider:
             runtime_binproviders.append(dep_binary.loaded_binprovider)
             if dep_binary.loaded_abspath:
+                # An explicit host path bypasses PATH discovery, which normally
+                # publishes the link scripts need for child commands. Project
+                # only the selected file, never its whole parent directory.
+                from . import EnvProvider
+
+                provider = dep_binary.loaded_binprovider
+                if (
+                    isinstance(provider, EnvProvider)
+                    and provider.bin_dir is not None
+                    and dep_binary.loaded_abspath.parent != provider.bin_dir
+                    and not provider._is_managed_by_other_provider(
+                        dep_binary.loaded_abspath,
+                    )
+                    and not run_options.dry_run
+                ):
+                    cast(EnvProvider, provider).project_binary(dep_binary, dep_name)
                 resolved_script_binaries.append(
                     (
                         dep_name,
@@ -2268,7 +2282,7 @@ def _prepare_script_execution(
                     )
 
     binary = resolve_script_runtime_binary(
-        binary_name,
+        runtime_name,
         binary_options,
         update_before_run=update_before_run,
         install_missing=install_missing,

@@ -254,21 +254,20 @@ def bin_abspath(
     PATH: PATHStr | None = None,
 ) -> HostBinPath | None:
     assert bin_path_or_name
-    if PATH is None:
-        PATH = os.environ.get("PATH", "/bin")
-    if PATH:
+    # An explicit executable is independent of PATH, including a caller's
+    # deliberately empty search path. Keep the launcher symlink intact.
+    if str(bin_path_or_name).startswith(("/", "./", "../", "~/")):
+        abspath = Path(bin_path_or_name).expanduser().absolute()
+    else:
+        if PATH is None:
+            PATH = os.environ.get("PATH", "/bin")
         PATH = os.pathsep.join(
             entry
             for entry in str(PATH).split(os.pathsep)
             if not is_forbidden_convenience_lib_bin(entry)
         )
-    else:
-        return None
-
-    if str(bin_path_or_name).startswith("/"):
-        # already a path, get its absolute form
-        abspath = Path(bin_path_or_name).expanduser().absolute()
-    else:
+        if not PATH:
+            return None
         # not a path yet, get path using shutil.which
         binpath = shutil.which(bin_path_or_name, mode=os.X_OK, path=PATH)
         if not binpath:
@@ -304,17 +303,19 @@ def bin_abspaths(
 ) -> list[HostBinPath]:
     assert bin_path_or_name
 
-    PATH = os.pathsep.join(
-        entry
-        for entry in str(PATH or os.environ.get("PATH", "/bin")).split(os.pathsep)
-        if not is_forbidden_convenience_lib_bin(entry)
-    )
     abspaths = []
-
-    if str(bin_path_or_name).startswith("/"):
-        # already a path, get its absolute form
+    if str(bin_path_or_name).startswith(("/", "./", "../", "~/")):
         abspaths.append(Path(bin_path_or_name).expanduser().absolute())
     else:
+        if PATH is None:
+            PATH = os.environ.get("PATH", "/bin")
+        PATH = os.pathsep.join(
+            entry
+            for entry in str(PATH).split(os.pathsep)
+            if not is_forbidden_convenience_lib_bin(entry)
+        )
+        if not PATH:
+            return []
         # Return every executable match in PATH order. Calling shutil.which()
         # once per directory repeats its PATH parsing and candidate setup for
         # every provider cache validation.

@@ -2085,6 +2085,44 @@ class BinProvider(BaseModel):
         """
         return self._resolve_installer_binary(no_cache=no_cache, install=install)
 
+    _configured_installer_path: Path | None = None
+
+    def _configured_installer_binary(self, no_cache: bool) -> ShallowBinary | None:
+        # A caller can switch package managers in one process. Check the
+        # requested executable before either cache and keep the canonical
+        # installer name even for a renamed launcher outside PATH.
+        manual = os.environ.get(f"{self.INSTALLER_BIN.upper()}_BINARY", "")
+        path = (
+            Path(manual).expanduser().absolute()
+            if manual.startswith(("/", "./", "../", "~/"))
+            else None
+        )
+        if path != self._configured_installer_path:
+            self._INSTALLER_BINARY = None
+            self._configured_installer_path = path
+        if path is None:
+            return None
+        if path.is_file() and os.access(path, os.X_OK):
+            cached = self._INSTALLER_BINARY
+            if (
+                not no_cache
+                and cached
+                and cached.loaded_abspath == path
+                and cached.is_valid
+            ):
+                return cached
+            provider = EnvProvider(
+                install_root=None,
+                bin_dir=None,
+            ).get_provider_with_overrides(
+                overrides={self.INSTALLER_BIN: {"abspath": str(path)}},
+            )
+            loaded = provider.load(self.INSTALLER_BIN, no_cache=no_cache)
+            if loaded and loaded.loaded_abspath == path:
+                self._INSTALLER_BINARY = loaded
+                return loaded
+        raise BinProviderUnavailableError(self.__class__.__name__, self.INSTALLER_BIN)
+
     def _resolve_installer_binary(
         self,
         *,
@@ -2092,6 +2130,8 @@ class BinProvider(BaseModel):
         install: bool = False,
     ) -> ShallowBinary:
         """Resolve installer provenance, bootstrapping only for explicit use."""
+        if configured := self._configured_installer_binary(no_cache):
+            return configured
         if not no_cache and self._INSTALLER_BINARY and self._INSTALLER_BINARY.is_valid:
             return self._INSTALLER_BINARY
 
@@ -2159,13 +2199,6 @@ class BinProvider(BaseModel):
         ]
         for provider in installer_providers:
             provider.set_projection_providers([self])
-
-        # Check {INSTALLER_BIN}_BINARY env var (e.g. NPM_BINARY, UV_BINARY)
-        env_var = f"{self.INSTALLER_BIN.upper()}_BINARY"
-        manual = os.environ.get(env_var)
-        if manual and os.path.isabs(manual) and Path(manual).is_file():
-            for provider in installer_providers:
-                provider.add_host_bin_dir(Path(manual).parent)
 
         try:
             installer = Binary(
@@ -3470,6 +3503,13 @@ class BinProvider(BaseModel):
         if primary_abspath:
             abspaths.append(primary_abspath)
 
+        # An ambient provider normally tries each PATH match. An explicit
+        # executable is authoritative even if it disappeared or failed its
+        # version check. Handler-based discovery still needs PATH fallbacks.
+        pinned = self.overrides.get(bin_name, {}).get("abspath")
+        if isinstance(pinned, (str, Path)) and os.path.isabs(pinned):
+            return abspaths
+
         for abspath in bin_abspaths(bin_name, PATH=self.PATH):
             if abspath not in abspaths:
                 abspaths.append(abspath)
@@ -4566,12 +4606,6 @@ class EnvProvider(BinProvider):
             prepend=True,
         )
 
-    def explicit_abspath_overrides(self, abspath: Path) -> "BinaryOverrides":
-        if self._is_managed_by_other_provider(abspath):
-            return {self.name: {"abspath": str(abspath)}}
-        self.add_host_bin_dir(abspath.parent)
-        return {}
-
     @mutation_locked
     def project_binary(
         self,
@@ -4716,6 +4750,8 @@ class EnvProvider(BinProvider):
         *,
         install: bool = False,
     ) -> ShallowBinary:
+        if configured := self._configured_installer_binary(no_cache):
+            return configured
         if not no_cache and self._INSTALLER_BINARY and self._INSTALLER_BINARY.is_valid:
             return self._INSTALLER_BINARY
 
@@ -4750,15 +4786,6 @@ class EnvProvider(BinProvider):
                 },
             },
         )
-
-        env_var = f"{self.INSTALLER_BIN.upper()}_BINARY"
-        manual = os.environ.get(env_var)
-        if manual and os.path.isabs(manual) and Path(manual).is_file():
-            env_provider.PATH = env_provider._merge_PATH(
-                str(Path(manual).parent),
-                PATH=env_provider.PATH,
-                prepend=True,
-            )
 
         loaded = env_provider.load(bin_name=self.INSTALLER_BIN, no_cache=no_cache)
         if loaded and loaded.loaded_abspath:

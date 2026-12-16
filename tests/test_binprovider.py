@@ -123,6 +123,10 @@ class TestBinProvider:
         def resolve():
             assert bin_abspath(executable) == executable
             assert bin_abspaths(executable) == [executable]
+            assert bin_abspath(executable, PATH="") == executable
+            assert bin_abspaths(executable, PATH="") == [executable]
+            assert bin_abspath("true", PATH="") is None
+            assert bin_abspaths("true", PATH="") == []
 
         resolve()
         profiler = cProfile.Profile()
@@ -571,6 +575,34 @@ class TestBinProvider:
         assert installer.loaded_abspath is not None
         assert installer.name == installer_bin
         assert installer.loaded_version is not None
+
+    @pytest.mark.parametrize("provider_cls", [UvProvider, NpmProvider, PnpmProvider])
+    def test_configured_installer_precedes_cache_and_path(self, tmp_path, provider_cls):
+        from abxpkg.exceptions import BinProviderUnavailableError
+
+        provider = provider_cls(install_root=tmp_path / "lib" / provider_cls.__name__)
+        installer = str(provider.INSTALLER_BIN)
+        key = f"{installer.upper()}_BINARY"
+        original = os.environ.get(key)
+        private = tmp_path / f"private-{installer}"
+        try:
+            os.environ.pop(key, None)
+            host = provider.INSTALLER_BINARY(install=True).loaded_abspath
+            assert host and host != private
+            private.symlink_to(host)
+            os.environ[key] = str(private)
+            for no_cache in (False, True):
+                loaded = provider.INSTALLER_BINARY(no_cache=no_cache)
+                assert loaded.loaded_abspath == private
+                assert loaded.name == installer
+            private.unlink()
+            with pytest.raises(BinProviderUnavailableError):
+                provider.INSTALLER_BINARY()
+        finally:
+            if original is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = original
 
     def test_installer_binary_auto_installs_missing_dependency_into_configured_lib(
         self,

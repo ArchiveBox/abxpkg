@@ -2,6 +2,7 @@ import cProfile
 import logging
 import tempfile
 import threading
+import sys
 from pathlib import Path
 
 import pytest
@@ -26,6 +27,25 @@ from abxpkg.exceptions import (
 
 
 class TestBinary:
+    @pytest.mark.parametrize("managed", [False, True])
+    def test_explicit_executable_never_uses_a_path_collision(self, tmp_path, managed):
+        executable = tmp_path / "private bin" / "python3"
+        executable.parent.mkdir()
+        executable.symlink_to(sys.executable)
+        provider = EnvProvider(
+            install_root=tmp_path / "lib" / "env" if managed else None,
+            PATH=str(Path(sys.executable).parent),
+        )
+        binary = Binary(name=str(executable), binproviders=[provider])
+        for no_cache in (False, True):
+            loaded = binary.load(no_cache=no_cache)
+            assert loaded.loaded_abspath == executable
+            assert loaded.exec(cmd=["--version"]).returncode == 0
+        executable.unlink()
+        with pytest.raises(BinaryLoadError):
+            binary.load(no_cache=True)
+        assert Binary(name="python3", binproviders=[provider]).load().is_valid
+
     def test_load_formats_method_names_only_for_enabled_debug_logging(
         self,
         tmp_path,
