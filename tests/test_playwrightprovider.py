@@ -3,6 +3,8 @@ from .conftest import (
     copy_seeded_playwright_root,
 )
 import asyncio
+import os
+import shutil
 import sys
 import tempfile
 import threading
@@ -492,10 +494,27 @@ class TestPlaywrightProvider:
                 f"{[p.name for p in browser_dirs]}"
             )
 
-    def test_search_finds_real_playwright_browser_and_install_works(self, test_machine):
+    def test_search_finds_real_playwright_browser_and_install_works(
+        self,
+        test_machine,
+        seeded_playwright_root,
+    ):
         with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir) / "playwright"
+            # The default installer also fetches a separate headless shell.
+            # Reuse that download from the module's real installation, keeping
+            # Chromium and the installer absent until the search result runs.
+            for shell in (seeded_playwright_root / "cache").glob(
+                "chromium_headless_shell-*",
+            ):
+                shutil.copytree(
+                    shell,
+                    root / "cache" / shell.name,
+                    symlinks=True,
+                    copy_function=os.link,
+                )
             provider = PlaywrightProvider(
-                install_root=Path(temp_dir) / "playwright",
+                install_root=root,
                 postinstall_scripts=True,
                 min_release_age=3,
             )
@@ -509,6 +528,11 @@ class TestPlaywrightProvider:
             assert match.overrides == {"playwright": {"install_args": ["chromium"]}}
             assert match.loaded_abspath is None
             assert match.loaded_version is None
+            assert not list((root / "cache").glob("chromium-*"))
             installed = match.install()
             test_machine.assert_shallow_binary_loaded(installed)
             assert installed.name == "chromium"
+            assert installed.loaded_abspath is not None
+            assert (root / "cache").resolve() in _resolve_shim_target(
+                installed.loaded_abspath,
+            ).parents
