@@ -1,0 +1,20 @@
+tests/test_playwrightprovider.py
+  s_14a81addcc3034::t_5650689b6b7bd3 6-7,497-501,503-510
+  s_14a81addcc3034::t_0472526b00d309 511-515,517,531,535-538
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "50e956626c1f8cf8193bc0925acac21ace2acf53",
+  "prompts": {},
+  "sessions": {
+    "s_14a81addcc3034": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a272da-a93e-7a50-9678-5a975c6579ff",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Nick Sweeting <git@sweeting.me>"
+    }
+  }
+}
