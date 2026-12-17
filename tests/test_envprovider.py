@@ -1463,7 +1463,9 @@ def test_env_uses_later_compatible_path_entry(tmp_path: Path) -> None:
             assert result.loaded_version == SemVer(minimum)
 
 
-def test_env_requires_complete_node_library_set(tmp_path: Path) -> None:
+def test_env_requires_complete_node_library_set(tmp_path: Path, test_machine) -> None:
+    test_machine.require_tool("node")
+    test_machine.require_tool("npm")
     modules = tmp_path / "host" / "node_modules"
     subprocess.run(
         [
