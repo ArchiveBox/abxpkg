@@ -21,7 +21,10 @@ if (process.env.ABXPKG_VM_SKIP_IMAGE_BUILD !== '1') {
   // avoiding stale public redirects. The SDK still verifies size and SHA-256.
   const distro = await fetchDistro('debian', { cacheDir: join(cache, 'unkernel') });
   await copyFile(distro, join(cache, 'debian.erofs'));
+  // Docker's predefined proxy arguments reach RUN steps without recording
+  // the CI runner's proxy address in the guest filesystem.
   const result = spawnSync('docker', ['buildx', 'build', '--platform', 'linux/arm64',
+    '--build-arg', 'HTTP_PROXY', '--build-arg', 'HTTPS_PROXY', '--build-arg', 'NO_PROXY',
     '--file', join(here, 'Dockerfile'), '--build-context', `distro=${cache}`,
     '--output', `type=local,dest=${join(cache, 'image')}`, root], { stdio: 'inherit' });
   if (result.status !== 0) throw new Error('VM image build failed');

@@ -3,7 +3,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends erofs-utils ca-
 COPY --from=distro /debian.erofs /tmp/debian.erofs
 RUN fsck.erofs --extract=/rootfs /tmp/debian.erofs
 
-FROM node:26.5.0-bookworm-slim AS node
+FROM node:26-bookworm-slim AS node
 FROM ghcr.io/astral-sh/uv:0.13.5 AS uv
 FROM scratch AS guest
 COPY --from=image-tools /rootfs/ /
@@ -23,7 +23,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && apt-get clean && rm -rf /var/lib/apt/lists/*
 ENV PATH=/opt/venv/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
 ENV COREPACK_HOME=/usr/local/share/corepack
-RUN npm install -g pnpm corepack bun deno @puppeteer/browsers playwright \
+RUN export NODE_EXTRA_CA_CERTS=/etc/ssl/certs/ca-certificates.crt NODE_USE_ENV_PROXY=1 \
+    && npm install -g pnpm corepack bun deno @puppeteer/browsers playwright \
     && corepack enable yarn && corepack prepare yarn@stable --activate \
     && corepack prepare pnpm@latest --activate \
     && chown -R user:user /usr/local/share/corepack \
@@ -39,7 +40,7 @@ RUN sudo -u user env HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_ANALYTICS=1 /home/lin
 # COPY so ordinary code changes do not reinstall npm tools or clone Homebrew.
 COPY pyproject.toml hatch_build.py README.md LICENSE /opt/abxpkg/
 COPY abxpkg /opt/abxpkg/abxpkg
-RUN uv venv /opt/venv && uv pip install --python /opt/venv/bin/python '/opt/abxpkg[all]' pip \
+RUN uv venv /opt/venv && uv pip install --system-certs --python /opt/venv/bin/python '/opt/abxpkg[all]' pip \
     && rm -rf /root/.cache /opt/abxpkg
 # Login shells need the same tools as the build shell. Nix's single-user store
 # avoids depending on a host service manager inside the browser guest.

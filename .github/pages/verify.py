@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import os
 from functools import partial
 from http.server import ThreadingHTTPServer
 from pathlib import Path
@@ -58,6 +59,7 @@ def verify(output, evidence):
     try:
         with sync_playwright() as playwright:
             browser = playwright.chromium.launch(
+                args=json.loads(os.environ.get("CHROME_ARGS_EXTRA", "[]")),
                 ignore_default_args=["--hide-scrollbars"],
             )
             for name in config["pages"]:
@@ -140,6 +142,14 @@ def verify(output, evidence):
                             ).to_contain_text("INSTALL_EXIT=0", timeout=180000)
                     if route == "playground/":
                         expect(page.locator("#vm-container iframe")).to_have_count(1)
+                        # Unkernel focuses its terminal when it mounts. If that
+                        # happens between focusing Apps and pressing Enter, the
+                        # keystroke goes to the guest instead of the menu.
+                        expect(
+                            page.frame_locator("#vm-container iframe")
+                            .locator("textarea")
+                            .first,
+                        ).to_be_attached()
                         expect(
                             page.get_by_role("button", name="Start VM", exact=True),
                         ).to_have_count(0)

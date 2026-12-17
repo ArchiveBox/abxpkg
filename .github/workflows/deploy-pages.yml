@@ -24,6 +24,7 @@ jobs:
   build:
     permissions:
       contents: write
+      id-token: write
       actions: read
     # The browser guest uses arm64; build its tools natively instead of under QEMU.
     runs-on: ubuntu-26.04-arm
@@ -40,6 +41,17 @@ jobs:
         run: echo "revision=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
       # BEGIN REPOSITORY-SPECIFIC BUILD
+      - name: Set up archivebox-proxy
+        if: github.repository == 'ArchiveBox/abxpkg' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        uses: ArchiveBox/monorepo/.github/actions/setup-archivebox-proxy@f91164d859e94809c97b1df8d0d45bac01fb89d3
+        with:
+          proxy: ${{ vars.ARCHIVEBOX_PROXY_TAILNET_URL }}
+          ca: ${{ vars.ARCHIVEBOX_PROXY_CA }}
+          tailscale-tags: ${{ vars.ARCHIVEBOX_PROXY_TAILSCALE_TAGS }}
+          tailscale-client-id: ${{ vars.ARCHIVEBOX_PROXY_TAILSCALE_CLIENT_ID }}
+          tailscale-audience: ${{ vars.ARCHIVEBOX_PROXY_TAILSCALE_AUDIENCE }}
+          browser: 'true'
+
       - name: Install uv
         uses: astral-sh/setup-uv@cec208311dfd045dd5311c1add060b2062131d57 # v8.0.0
         with:
@@ -69,6 +81,19 @@ jobs:
           # Rebuild for library, image setup and SDK changes. UI-only edits
           # reuse the filesystem; the prebooted snapshot is always regenerated.
           key: abxpkg-vm-${{ hashFiles('abxpkg/**', 'hatch_build.py', 'docs/vm/Dockerfile*', 'docs/vm/*.crt', 'docs/vm/build.mjs', 'docs/vm/package*.json', 'pyproject.toml', 'uv.lock', 'README.md', 'LICENSE', '.github/workflows/deploy-pages.yml', '!abxpkg/**/__pycache__/**', '!docs/vm/node_modules/**') }}
+      - name: Route Docker image pulls through archivebox-proxy
+        if: steps.vm-cache.outputs.cache-hit != 'true' && env.ARCHIVEBOX_PROXY_CA_CERT != ''
+        run: |
+          # The hosted runner's Docker daemon starts before the job and
+          # doesn't inherit the proxy environment used by the build steps.
+          sudo install -m 0644 "$ARCHIVEBOX_PROXY_CA_CERT" /usr/local/share/ca-certificates/archivebox-proxy.crt
+          sudo update-ca-certificates
+          sudo install -d /run/systemd/system/docker.service.d
+          printf '[Service]\nEnvironment="HTTP_PROXY=%s" "HTTPS_PROXY=%s"\n' \
+            "$HTTP_PROXY" "$HTTPS_PROXY" | sudo tee /run/systemd/system/docker.service.d/proxy.conf >/dev/null
+          sudo systemctl daemon-reload
+          sudo systemctl restart docker
+          test "$(docker info --format '{{.HTTPSProxy}}')" = "$HTTPS_PROXY"
       - name: Download pinned base image
         if: steps.vm-cache.outputs.cache-hit != 'true'
         env:
