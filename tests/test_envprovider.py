@@ -1394,3 +1394,108 @@ print(json.dumps({'first': first, 'commands': commands}))
         # so search must be an empty list rather than a crash or fallback.
         assert EnvProvider().search("python") == []
         assert EnvProvider().search("nonexistent-binary-xyz") == []
+
+
+def test_env_prefers_host_over_existing_uv_projection(tmp_path: Path) -> None:
+    host = shutil.which("ruff")
+    assert host
+    uv = UvProvider(install_root=tmp_path / "uv", min_release_age=0)
+    managed = uv.install("ruff")
+    assert managed is not None and managed.loaded_abspath
+    env_root = tmp_path / "env"
+    projection = EnvProvider(install_root=env_root, PATH="/usr/bin:/bin")
+    projected = projection.project_binary(managed, "ruff")
+    assert projected and projected.samefile(managed.loaded_abspath)
+    for action in ("load", "install"):
+        binary = Binary(
+            name="ruff",
+            binproviders=[
+                EnvProvider(install_root=env_root, PATH=os.environ["PATH"]),
+                uv,
+            ],
+        )
+        result = getattr(binary, action)()
+        assert result.loaded_abspath and result.loaded_abspath.samefile(host)
+        assert result.loaded_binprovider.name == "env"
+        assert managed.loaded_abspath.is_file()
+
+
+def test_env_discovers_installed_uv_library(tmp_path: Path) -> None:
+    import packaging
+
+    binary = Binary(
+        name="packaging",
+        overrides={"env": {"library_names": ["packaging"]}},
+        binproviders=[
+            EnvProvider(install_root=tmp_path / "env"),
+            UvProvider(install_root=tmp_path / "uv"),
+        ],
+    ).load()
+    assert binary.loaded_binprovider and binary.loaded_binprovider.name == "env"
+    assert binary.loaded_abspath and binary.loaded_abspath.samefile(packaging.__file__)
+    assert str(binary.loaded_version) == str(SemVer(packaging.__version__))
+    assert not (tmp_path / "env/bin/packaging").exists()
+
+
+def test_env_uses_later_compatible_path_entry(tmp_path: Path) -> None:
+    # Two real releases exercise both the warm lookup and PATH scan without
+    # depending on which optional system package managers the host uses.
+    releases = []
+    for version in ("0.12.1", "0.12.2"):
+        provider = UvProvider(
+            install_root=tmp_path / version,
+            min_release_age=0,
+        ).get_provider_with_overrides(
+            overrides={"ruff": {"install_args": [f"ruff=={version}"]}},
+        )
+        managed = provider.install("ruff")
+        assert managed and managed.loaded_abspath
+        releases.append(managed.loaded_abspath)
+
+    env = EnvProvider(
+        install_root=tmp_path / "separate" / "env",
+        PATH=os.pathsep.join(str(path.parent) for path in releases),
+    )
+    for minimum, expected in (("0.12.1", releases[0]), ("0.12.2", releases[1])):
+        binary = Binary(name="ruff", binproviders=[env], min_version=SemVer(minimum))
+        for result in (binary.load(), binary.install()):
+            assert result.loaded_abspath and result.loaded_abspath.samefile(expected)
+            assert result.loaded_version == SemVer(minimum)
+
+
+def test_env_requires_complete_node_library_set(tmp_path: Path) -> None:
+    modules = tmp_path / "host" / "node_modules"
+    subprocess.run(
+        [
+            "npm",
+            "install",
+            "--prefix",
+            str(modules.parent),
+            "--ignore-scripts",
+            "--no-audit",
+            "--no-fund",
+            "is-number@7.0.0",
+        ],
+        check=True,
+    )
+    env = EnvProvider(
+        install_root=tmp_path / "lib" / "env",
+        PATH=os.pathsep.join((str(modules / ".bin"), os.environ["PATH"])),
+        library_names=("is-number",),
+    )
+    env.set_projection_providers([PnpmProvider()])
+    loaded = env.load("is-number")
+    assert loaded and loaded.loaded_abspath
+    assert loaded.loaded_abspath == modules / "is-number/index.js"
+    assert loaded.loaded_version == SemVer("7.0.0")
+    result = subprocess.run(
+        ["node", "-p", "require('is-number')(42)"],
+        cwd=tmp_path,
+        env=env.build_exec_env(providers=[env], base_env=dict(os.environ)),
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert result.stdout.strip() == "true"
+    env.library_names = ("is-number", "is-odd")
+    assert env.load("is-number") is None

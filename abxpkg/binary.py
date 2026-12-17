@@ -242,6 +242,11 @@ class Binary(ShallowBinary):
                     overrides=overrides_for_binprovider,
                     **extra_overrides,
                 )
+                if isinstance(provider, EnvProvider):
+                    # PATH may contain multiple releases. Check each before
+                    # falling back to a package manager.
+                    provider._min_version = self.min_version
+                    provider._max_version = self.max_version
                 provider.set_projection_providers(self.binproviders)
                 return provider
 

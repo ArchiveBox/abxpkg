@@ -2,6 +2,7 @@ __package__ = "abxpkg"
 
 import logging as py_logging
 import os
+import re
 import sys
 import pwd
 import json
@@ -4550,6 +4551,8 @@ class EnvProvider(BinProvider):
         ),
     )
     _projection_providers: list[BinProvider] = PrivateAttr(default_factory=list)
+    _min_version: SemVer | None = PrivateAttr(default=None)
+    _max_version: SemVer | None = PrivateAttr(default=None)
 
     overrides: "BinProviderOverrides" = {
         "*": {
@@ -4735,6 +4738,8 @@ class EnvProvider(BinProvider):
     def _cache_context(self, bin_name: BinName) -> str:
         provider_config = json.loads(super()._cache_context(bin_name))
         provider_config["env_projection_version"] = 6
+        if self._min_version or self._max_version:
+            provider_config["version_bounds"] = (self._min_version, self._max_version)
         if str(bin_name) in {"python", "python3"}:
             provider_config["runtime_python"] = str(Path(sys.executable).absolute())
         return json.dumps(
@@ -4901,11 +4906,109 @@ class EnvProvider(BinProvider):
                     candidates.append(abspath)
         return candidates
 
+    _node_modules: Path | None = PrivateAttr(default=None)
+
+    @computed_field(repr=False)
+    @property
+    def ENV(self) -> dict[str, str]:
+        if self._node_modules is None:
+            return {}
+        return {
+            "NODE_PATH": str(self._node_modules),
+            "NODE_MODULES_DIR": str(self._node_modules),
+        }
+
+    def _host_node_library(self) -> tuple[Path, SemVer] | None:
+        # A same-named command (notably Python Playwright) cannot satisfy a
+        # JS import. Require the package and companion modules in one runtime.
+        self._node_modules = None
+        roots = [
+            Path(entry)
+            for key in ("NODE_PATH", "NODE_MODULES_DIR", "NODE_MODULE_DIR")
+            for entry in os.environ.get(key, "").split(os.pathsep)
+            if entry
+        ]
+        roots.extend(
+            Path(entry).parent
+            for entry in str(self.PATH).split(os.pathsep)
+            if entry.endswith("/node_modules/.bin")
+        )
+        for root in dict.fromkeys(roots):
+            if not root.is_absolute():
+                continue
+            primary = None
+            for name in self.library_names:
+                if not re.fullmatch(r"(?:@[\w.-]+/)?[\w-][\w.-]*", name):
+                    return None
+                package = root / name
+                try:
+                    metadata = json.loads((package / "package.json").read_text())
+                except (OSError, ValueError):
+                    break
+                if not isinstance(metadata, dict) or metadata.get("name") != name:
+                    break
+                if primary is None:
+                    exports = metadata.get("exports")
+                    entry = exports.get(".") if isinstance(exports, dict) else exports
+                    if isinstance(entry, dict):
+                        entry = entry.get("import") or entry.get("default")
+                    main = metadata.get("main") or entry or "index.js"
+                    version = SemVer.parse(str(metadata.get("version", "")))
+                    if (
+                        not isinstance(main, str)
+                        or not version
+                        or Path(main).is_absolute()
+                        or ".." in Path(main).parts
+                        or not (package / main).is_file()
+                        or (self._min_version and version < self._min_version)
+                        or (self._max_version and version > self._max_version)
+                    ):
+                        break
+                    primary = (package / main, version)
+            else:
+                self._node_modules = root
+                return primary
+        return None
+
+    def _host_library(self, bin_name: str) -> tuple[Path, SemVer] | None:
+        # Only declared library dependencies may resolve to an import. A
+        # matching module is not a substitute for a missing console script.
+        if any(
+            provider.name in {"pnpm", "npm"} for provider in self._projection_providers
+        ):
+            return self._host_node_library()
+
+        from importlib.metadata import PackageNotFoundError, distribution
+        from importlib.util import find_spec
+
+        try:
+            dist = distribution(self.get_package_names(bin_name)[0])
+        except PackageNotFoundError:
+            return None
+        for name in self.library_names:
+            if not name.isidentifier():
+                continue
+            spec = find_spec(name)
+            if not spec or not spec.origin:
+                continue
+            # A checkout or the current directory may shadow the installed
+            # module. Never assign another file the distribution's version.
+            origin = Path(spec.origin)
+            for relative in (f"{name}/__init__.py", f"{name}.py"):
+                if origin == dist.locate_file(relative) and origin.is_file():
+                    version = SemVer.parse(dist.version)
+                    if version:
+                        return origin, version
+        return None
+
     def get_cache_info(
         self,
         bin_name: BinName,
         abspath: HostBinPath,
     ) -> dict[str, list[Path]] | None:
+        # Imports depend on the calling interpreter's current sys.path.
+        if self.library_names:
+            return None
         cache_info = super().get_cache_info(bin_name, abspath)
         if cache_info is None or str(bin_name) in {"python", "python3"}:
             return cache_info
@@ -4992,6 +5095,9 @@ class EnvProvider(BinProvider):
         no_cache: bool = False,
         **context,
     ) -> "VersionFuncReturnValue":
+        if self.library_names:
+            library = self._host_library(bin_name)
+            return library[1] if library and library[0] == abspath else None
         if abspath is not None:
             projection_record = self._projection_cache_record(abspath, bin_name)
             if projection_record is not None:
@@ -5041,7 +5147,7 @@ class EnvProvider(BinProvider):
                 no_cache=no_cache,
                 **context,
             )
-        except ValueError:
+        except ValueError as error:
             # Host-installed Node CLIs such as Mercury print usage for every
             # version flag. Use only metadata tied to this exact executable.
             from .binprovider_npm import NpmProvider
@@ -5050,6 +5156,16 @@ class EnvProvider(BinProvider):
                 package = NpmProvider.package_bin(Path(abspath))
                 if package is not None:
                     return package[1]
+                # Some packaged CLIs have no version switch. Accept only an
+                # exact immutable Nix output for this executable, never an
+                # arbitrary version-looking parent directory or wrapper.
+                target = Path(abspath).resolve()
+                match = re.fullmatch(
+                    rf"/nix/store/[0-9abcdfghijklmnpqrsvwxyz]{{32}}-{re.escape(str(bin_name))}-(\d+\.\d+\.\d+)/bin/{re.escape(str(bin_name))}",
+                    str(target),
+                )
+                if match and "unrecognized option: --version" in str(error).lower():
+                    return SemVer.parse(match[1])
             raise
 
     def _is_managed_by_other_provider(
@@ -5238,6 +5354,10 @@ class EnvProvider(BinProvider):
     ) -> "AbspathFuncReturnValue":
         bin_name_str = str(bin_name)
 
+        if self.library_names:
+            library = self._host_library(bin_name_str)
+            return library[0] if library else None
+
         explicit_path = Path(bin_name_str).expanduser()
         if (
             explicit_path.is_absolute()
@@ -5286,6 +5406,10 @@ class EnvProvider(BinProvider):
                 quiet=True,
             )
             if version is not None:
+                if (self._min_version and version < self._min_version) or (
+                    self._max_version and version > self._max_version
+                ):
+                    continue
                 if self.bin_dir is None:
                     return abspath
                 link_path = self.bin_dir / Path(bin_name_str).name
