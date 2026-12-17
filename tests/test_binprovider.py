@@ -1,3 +1,6 @@
+# ci-runner: hosted
+# The runtime PATH test installs Chromium through Playwright, which needs
+# the same working download route as test_playwrightprovider.py.
 import cProfile
 import os
 import json

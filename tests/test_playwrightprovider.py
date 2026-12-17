@@ -1,3 +1,6 @@
+# ci-runner: hosted
+# Use the hosted proxy route for the full Playwright browser install.
+# Lime runners repeatedly lost connections to the browser and FFmpeg downloads.
 from .conftest import (
     _resolve_shim_target,
     copy_seeded_playwright_root,
