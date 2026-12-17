@@ -250,6 +250,15 @@ jobs:
         TEST_PATH: ${{ matrix.test.path }}
         TEST_WORKERS: ${{ matrix.test.name == 'cli' && !matrix.test.local && matrix.test.os_name == 'linux' && 4 || 0 }}
       run: |
+        if [[ -r "${GIT_SSL_CAINFO:-}" && -r "${ARCHIVEBOX_PROXY_CA_CERT:-}" ]]; then
+          # The installer clones successfully, then brew update clears
+          # GIT_SSL_CAINFO before fetching again. Brew retains HOME, so give
+          # only Homebrew's GitHub remotes the same job-local trust bundle.
+          brew_git=$(mktemp "$RUNNER_TEMP/abxpkg-brew.XXXXXX")
+          git config --file "$brew_git" http.https://github.com/Homebrew/.sslCAInfo "$GIT_SSL_CAINFO"
+          git config --file "$HOME/.gitconfig" --add include.path "$brew_git"
+          trap 'git config --file "$HOME/.gitconfig" --fixed-value --unset-all include.path "$brew_git"' EXIT
+        fi
         if [[ -r "${CURL_CA_BUNDLE:-}" && -z "${HOMEBREW_CURLRC:-}" ]]; then
           # Portable Ruby is downloaded by Homebrew's own curl invocation.
           # Keep that subprocess on the same system + CI proxy trust bundle.
