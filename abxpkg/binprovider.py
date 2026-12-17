@@ -4933,6 +4933,13 @@ class EnvProvider(BinProvider):
             for entry in str(self.PATH).split(os.pathsep)
             if entry.endswith("/node_modules/.bin")
         )
+        # npm's global layout puts commands in <prefix>/bin and libraries
+        # in <prefix>/lib/node_modules. Keep explicit and project roots first.
+        roots.extend(
+            path.parent / "lib" / "node_modules"
+            for entry in str(self.PATH).split(os.pathsep)
+            if (path := Path(entry)).is_absolute() and path.name == "bin"
+        )
         for root in dict.fromkeys(roots):
             if not root.is_absolute():
                 continue

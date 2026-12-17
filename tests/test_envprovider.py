@@ -1463,16 +1463,24 @@ def test_env_uses_later_compatible_path_entry(tmp_path: Path) -> None:
             assert result.loaded_version == SemVer(minimum)
 
 
-def test_env_requires_complete_node_library_set(tmp_path: Path, test_machine) -> None:
+@pytest.mark.parametrize("global_install", [False, True])
+def test_env_requires_complete_node_library_set(
+    tmp_path: Path,
+    test_machine,
+    global_install: bool,
+) -> None:
     test_machine.require_tool("node")
     test_machine.require_tool("npm")
-    modules = tmp_path / "host" / "node_modules"
+    prefix = tmp_path / "host"
+    modules = (prefix / "lib" if global_install else prefix) / "node_modules"
+    bin_dir = prefix / "bin" if global_install else modules / ".bin"
     subprocess.run(
         [
             "npm",
             "install",
             "--prefix",
-            str(modules.parent),
+            str(prefix),
+            *(["--global"] if global_install else []),
             "--ignore-scripts",
             "--no-audit",
             "--no-fund",
@@ -1482,7 +1490,7 @@ def test_env_requires_complete_node_library_set(tmp_path: Path, test_machine) ->
     )
     env = EnvProvider(
         install_root=tmp_path / "lib" / "env",
-        PATH=os.pathsep.join((str(modules / ".bin"), os.environ["PATH"])),
+        PATH=os.pathsep.join((str(bin_dir), os.environ["PATH"])),
         library_names=("is-number",),
     )
     env.set_projection_providers([PnpmProvider()])
