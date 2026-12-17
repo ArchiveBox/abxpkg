@@ -6,12 +6,18 @@ from typing import cast
 
 from abxpkg import Binary, CargoProvider, SemVer
 from abxpkg.binprovider import BinProvider
+from abxpkg.config import resolve_env_projection
 
 
 class TestCargoProvider:
     def test_projected_host_cargo_initializes_real_sibling_rustc(self, test_machine):
         cargo_abspath = Path(test_machine.require_tool("cargo"))
-        rustc_abspath = Path(test_machine.require_tool("rustc"))
+        test_machine.require_tool("rustc")
+        # A standalone rustc request can select a different toolchain from
+        # Cargo. Check the actual sibling in Cargo's profile, retaining the
+        # profile symlink when Nix stores the two binaries in separate outputs.
+        rustc_abspath = Path(resolve_env_projection(cargo_abspath)).with_name("rustc")
+        assert rustc_abspath.is_file()
 
         with tempfile.TemporaryDirectory() as temp_dir:
             projected_cargo = Path(temp_dir) / "env" / "bin" / "cargo"
