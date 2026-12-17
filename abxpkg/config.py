@@ -550,7 +550,15 @@ def parse_dotenv_values(contents: str) -> dict[str, str]:
                 # Single-quoted JSON must be unwrapped as shell text first:
                 # ast.literal_eval would consume JSON backslashes and corrupt
                 # nested cache keys such as ["provider","bin",...,"{\"...\"}"].
-                values[key] = value[1:-1].replace(_SHELL_SINGLE_QUOTE_ESCAPE, "'")
+                # A provider's JSON can be many MB. Most records contain no
+                # apostrophes, so avoid searching for a multi-byte escape on
+                # every hook launch unless there's a quote to unescape.
+                inner = value[1:-1]
+                values[key] = (
+                    inner.replace(_SHELL_SINGLE_QUOTE_ESCAPE, "'")
+                    if "'" in inner
+                    else inner
+                )
                 continue
             try:
                 import ast

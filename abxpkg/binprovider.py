@@ -1939,11 +1939,15 @@ class BinProvider(BaseModel):
             # hook launch parses this whole file, so keep only live plans, as
             # request_exec_projections already do (a long-lived lib reached
             # 32MB of derived.env, making each warm launch several times slower).
+            # Plans for the same runtime share most of their ancestors.
+            # Reuse path resolution only within this pruning pass. Each
+            # fingerprint still checks the file's current metadata.
+            realpaths: dict[str, str] = {}
             plans = {
                 key: plan
                 for key, plan in plans.items()
                 if isinstance(plan, dict)
-                and _fingerprints_match(plan.get("fingerprint"))
+                and _fingerprints_match(plan.get("fingerprint"), realpaths=realpaths)
             }
             plans[plan_key] = exec_plan
             record["script_exec_plans"] = plans
