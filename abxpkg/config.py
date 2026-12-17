@@ -1174,6 +1174,35 @@ def _load_cached_request_projection(
             )
             if validated is not None and validated[0] is not None:
                 matches.append((record, typed_projection, validated[0], validated[1]))
+        if len(matches) == 2:
+            # Installing by name and then through env/bin can leave both the
+            # binary and its projection in the cache. Their validation inputs
+            # differ, but once both have passed we can compare the actual
+            # launch paths and environments without resolving venv symlinks.
+            first, second = matches
+            if first[0].get("cache_kind") == "projection":
+                first, second = second, first
+            binary, projection, path, _ = first
+            alias, alias_projection, _, _ = second
+            if (
+                binary.get("cache_kind") == "binary"
+                and alias.get("cache_kind") == "projection"
+                and binary.get("abspath") in (path, alias.get("abspath"))
+                and first[2:] == second[2:]
+                and projection["provider_layers"] == alias_projection["provider_layers"]
+                and projection["target_layers"] == alias_projection["target_layers"]
+                and all(
+                    binary.get(key) == alias.get(key)
+                    for key in (
+                        "resolved_provider_name",
+                        "loaded_version",
+                        "loaded_sha256",
+                        "mtime",
+                        "loaded_euid",
+                    )
+                )
+            ):
+                return first
         if len(matches) > 1:
             return None
         if not matches:

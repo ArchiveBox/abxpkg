@@ -810,6 +810,56 @@ def test_binary_service_request_projection_uses_effective_service_options(
     )
 
 
+def test_binary_service_reuses_binary_and_projection_for_same_launcher(tmp_path: Path):
+    from abxpkg.config import (
+        _load_cached_request_projection,
+        binary_request_cache_key,
+        load_derived_cache,
+        save_derived_cache,
+    )
+
+    lib = tmp_path / "lib"
+    provider = EnvProvider(install_root=lib / "env")
+    loaded = provider.load("python3")
+    assert loaded is not None and loaded.loaded_abspath is not None
+    request: dict[str, object] = {"name": "python3"}
+    key = binary_request_cache_key(
+        request,
+        default_provider_names=["env"],
+        env=os.environ,
+    )
+    cache = lib / "env" / "derived.env"
+
+    # Save both real install contexts before combining them. Otherwise the
+    # writer updates whichever matching record sorts first by cache hash.
+    def save_request(owner: EnvProvider):
+        owner.write_cached_request_projection(
+            "python3",
+            loaded.loaded_abspath,
+            request_key=key,
+            exec_provider=owner,
+        )
+        return load_derived_cache(cache)
+
+    original = save_request(provider)
+    save_derived_cache(cache, {})
+    projected = EnvProvider(install_root=lib / "env", version_timeout=17)
+    link = projected.project_binary(loaded, "python3")
+    assert link is not None and link.samefile(loaded.loaded_abspath)
+    combined = {**original, **save_request(projected)}
+    assert {record["cache_kind"] for record in combined.values()} == {
+        "binary",
+        "projection",
+    }
+    save_derived_cache(cache, combined)
+
+    result = _load_cached_request_projection(lib, request, ["env"])
+    assert result is not None
+    record, _, path, _ = result
+    assert record["cache_kind"] == "binary"
+    assert Path(path) == loaded.loaded_abspath
+
+
 @pytest.mark.parametrize("install_by_name", [False, True])
 @pytest.mark.parametrize("hydrate_binary_env", [False, True])
 def test_binary_service_reuses_absolute_path_request_projection(
