@@ -58,6 +58,7 @@ jobs:
     - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
     - name: Setup Python
+      id: python
       uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
       with:
         python-version: '3.12'
@@ -69,13 +70,27 @@ jobs:
         enable-cache: false
         cache-dependency-glob: "pyproject.toml"
 
-    - name: Setup venv and install pip dependencies
+    - name: Install locked dependencies
+      env:
+        CI_RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        CI_PYTHON: ${{ steps.python.outputs.python-version }}
+        UV_NO_CACHE: ${{ runner.environment == 'self-hosted' && '0' || '1' }}
       run: |
-        uv venv --python "3.12" \
-        && uv sync --all-extras --all-groups --no-cache
+        # Checkout and job cleanup both delete the Ansible dependency tree.
+        # Keep it in the runner tool cache and reconcile it against uv.lock.
+        if [[ "$CI_RUNNER_ENVIRONMENT" == self-hosted ]]; then
+          root="${RUNNER_TOOL_CACHE:?}/uv/$GITHUB_REPOSITORY/$RUNNER_NAME"
+          export UV_CACHE_DIR="$root/cache"
+          export UV_PROJECT_ENVIRONMENT="$root/$CI_PYTHON"
+        fi
+        uv sync --locked --python "$pythonLocation/bin/python" --all-extras --all-groups
+        # Provider tests must not inherit an override for their own uv projects.
+        if [[ "$CI_RUNNER_ENVIRONMENT" == self-hosted ]]; then
+          ln -sT "$UV_PROJECT_ENVIRONMENT" .venv
+        fi
 
     - name: Run pre-commit checks
-      run: uv run prek run --all-files --show-diff-on-failure
+      run: uv run --no-sync prek run --all-files --show-diff-on-failure
 
 
   discover-tests:
@@ -181,6 +196,7 @@ jobs:
         fi
 
     - name: Setup Python
+      id: python
       uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
       with:
         python-version: ${{ matrix.test.python_version }}
@@ -199,11 +215,25 @@ jobs:
         go-version: '1.25.0'
         cache: false
 
-    - name: Setup venv and install pip dependencies
+    - name: Install locked dependencies
+      env:
+        CI_RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        CI_PYTHON: ${{ steps.python.outputs.python-version }}
+        UV_NO_CACHE: ${{ runner.environment == 'self-hosted' && '0' || '1' }}
       run: |
         echo "ABXPKG_LIB_DIR=$RUNNER_TEMP/abxpkg-tests-${{ github.run_id }}-${{ matrix.test.name }}" >> "$GITHUB_ENV"
-        uv venv --python "${{ matrix.test.python_version }}"
-        uv sync --all-extras --no-cache
+        # Checkout and job cleanup both delete the Ansible dependency tree.
+        # Keep it in the runner tool cache and reconcile it against uv.lock.
+        if [[ "$CI_RUNNER_ENVIRONMENT" == self-hosted ]]; then
+          root="${RUNNER_TOOL_CACHE:?}/uv/$GITHUB_REPOSITORY/$RUNNER_NAME"
+          export UV_CACHE_DIR="$root/cache"
+          export UV_PROJECT_ENVIRONMENT="$root/$CI_PYTHON"
+        fi
+        uv sync --locked --python "$pythonLocation/bin/python" --all-extras
+        # Provider tests must not inherit an override for their own uv projects.
+        if [[ "$CI_RUNNER_ENVIRONMENT" == self-hosted ]]; then
+          ln -sT "$UV_PROJECT_ENVIRONMENT" .venv
+        fi
 
     - name: Run discovered test file
       env:
@@ -229,10 +259,10 @@ jobs:
           # package installs from other xdist workers measure CPU contention
           # instead, so run them alone, then every remaining case in parallel.
           startup_tests='test_warm_run_uses_cached_exec_plan_without_loading_cli_frameworks or test_dependency_scripts_with_distinct_paths_keep_warm_exec_plans'
-          uv run pytest -vv --tb=long "$TEST_PATH" -k "$startup_tests"
-          uv run pytest -vv --tb=long -n "$TEST_WORKERS" "$TEST_PATH" -k "not ($startup_tests)"
+          uv run --no-sync pytest -vv --tb=long "$TEST_PATH" -k "$startup_tests"
+          uv run --no-sync pytest -vv --tb=long -n "$TEST_WORKERS" "$TEST_PATH" -k "not ($startup_tests)"
         else
-          uv run pytest -vv --tb=long "$TEST_PATH"
+          uv run --no-sync pytest -vv --tb=long "$TEST_PATH"
         fi
 
   package:
