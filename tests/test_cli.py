@@ -4930,6 +4930,49 @@ def _env_dump_script(path: Path) -> Path:
     return path
 
 
+def test_script_plans_drop_removed_homes_but_keep_live_ones(tmp_path):
+    lib = tmp_path / "lib"
+    node = shutil.which("node")
+    assert node is not None
+    (tmp_path / "config.json").write_text(json.dumps({"required_binaries": ["node"]}))
+    script = _env_dump_script(tmp_path / "dump.js")
+
+    def run(home: Path) -> set[str]:
+        home.mkdir()
+        # CI reuses the runtime and checkout across isolated test homes.
+        result = _run_cli(
+            script,
+            env_overrides={
+                "HOME": str(home),
+                "ABXPKG_LIB_DIR": str(lib),
+                "ABXPKG_CHROMEWEBSTORE_ROOT": str(home / "chromewebstore"),
+                "PATH": os.pathsep.join(
+                    (
+                        str(_abxpkg_executable().parent),
+                        str(Path(node).parent),
+                        os.defpath,
+                    ),
+                ),
+            },
+        )
+        assert result.returncode == 0, result.stderr
+        assert json.loads(result.stdout)["argv"][1] == str(script)
+        return {
+            plan["env_base"]["HOME"]
+            for record in load_derived_cache(lib / "env" / "derived.env").values()
+            for plan in cast(
+                dict[str, dict[str, dict[str, str]]],
+                record.get("script_exec_plans", {}),
+            ).values()
+        }
+
+    first, second, third = (tmp_path / name for name in ("first", "second", "third"))
+    assert run(first) == {str(first)}
+    assert run(second) == {str(first), str(second)}
+    shutil.rmtree(first)
+    assert run(third) == {str(second), str(third)}
+
+
 def test_resolve_script_exec_matches_warm_wrapper_exec(tmp_path):
     lib = tmp_path / "lib"
     node = shutil.which("node")

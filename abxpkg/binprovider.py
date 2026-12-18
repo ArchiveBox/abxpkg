@@ -1943,12 +1943,24 @@ class BinProvider(BaseModel):
             # Reuse path resolution only within this pruning pass. Each
             # fingerprint still checks the file's current metadata.
             realpaths: dict[str, str] = {}
-            plans = {
-                key: plan
-                for key, plan in plans.items()
-                if isinstance(plan, dict)
-                and _fingerprints_match(plan.get("fingerprint"), realpaths=realpaths)
-            }
+            # CI keeps the same scripts and binaries across temporary homes.
+            # Their fingerprints stay valid after teardown, but every new
+            # HOME would otherwise add another plan to every cache rewrite.
+            for key, plan in list(plans.items()):
+                if not isinstance(plan, dict):
+                    del plans[key]
+                    continue
+                base = plan.get("env_base")
+                home = base.get("HOME") if isinstance(base, dict) else None
+                if (
+                    isinstance(home, str)
+                    and os.path.isabs(home)
+                    and not os.path.isdir(home)
+                ) or not _fingerprints_match(
+                    plan.get("fingerprint"),
+                    realpaths=realpaths,
+                ):
+                    del plans[key]
             plans[plan_key] = exec_plan
             record["script_exec_plans"] = plans
         cache[cache_key] = record
