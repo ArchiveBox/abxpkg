@@ -906,13 +906,11 @@ class BinProvider(BaseModel):
     ) -> dict[str, list[Path]] | None:
         if not self.install_root:
             return None
-        target = Path(abspath).expanduser().resolve(strict=False)
-        # Include the same library state for the owning provider and for
-        # env/bin links that project the browser into another runtime.
-        paths = [target]
-        if loader := _browser_library_cache(str(target)):
-            paths.append(Path(loader))
-        return {"fingerprint_paths": paths}
+        return {
+            "fingerprint_paths": [
+                Path(abspath).expanduser().resolve(strict=False),
+            ],
+        }
 
     class CacheFingerprint(TypedDict):
         path: str
@@ -1034,15 +1032,18 @@ class BinProvider(BaseModel):
         paths: Iterable[Path],
     ) -> list["BinProvider.CacheFingerprint"] | None:
         fingerprints: list["BinProvider.CacheFingerprint"] = []
-        seen: set[Path] = set()
-        for path in paths:
-            resolved_path = path.expanduser().resolve(strict=False)
-            # Host aliases can add the same executable again after projection.
-            # Its identity is unchanged; duplicate counts must not invalidate a
-            # valid cache and force every subsequent version probe to run again.
-            if resolved_path in seen:
-                continue
-            seen.add(resolved_path)
+        # Provider records, env/bin links and execution plans all need the
+        # same library evidence. Keep the executable first and deduplicate
+        # aliases so an unchanged projection stays reusable.
+        targets = dict.fromkeys(
+            path.expanduser().resolve(strict=False) for path in paths
+        )
+        if sys.platform == "linux":
+            for target in tuple(targets):
+                if loader := _browser_library_cache(str(target)):
+                    targets[Path(loader)] = None
+                    break
+        for resolved_path in targets:
             try:
                 stat_result = resolved_path.stat()
             except OSError:
@@ -1780,12 +1781,7 @@ class BinProvider(BaseModel):
             if resolution not in resolutions:
                 resolutions.append(resolution)
 
-        unique_paths = list(
-            dict.fromkeys(
-                path.expanduser().resolve(strict=False) for path in fingerprint_paths
-            ),
-        )
-        fingerprints = self._fingerprint_paths(unique_paths)
+        fingerprints = self._fingerprint_paths(fingerprint_paths)
         if fingerprints is None:
             return None
         # Plans carry validation only, so rebuilding one after OCI export must

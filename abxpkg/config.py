@@ -734,7 +734,7 @@ def _fingerprints_match(
             return False
         # Fast request projections read the stored paths without constructing
         # a provider. Reject old launcher-only entries on this path too.
-        if index == 0 and current_fingerprints is None:
+        if current_fingerprints is None and sys.platform == "linux":
             loader = _browser_library_cache(raw_path)
             if loader and not any(
                 isinstance(item, dict) and item.get("path") == loader
