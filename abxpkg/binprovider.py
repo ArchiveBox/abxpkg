@@ -1937,11 +1937,11 @@ class BinProvider(BaseModel):
             # deleted homes, sharing path resolution only during this validation.
             realpaths: dict[str, str] = {}
             # pytest can keep every isolated HOME alive until the job ends.
-            # Keep the last two contexts per script for alternating callers.
-            # Eviction causes a cold lookup. Full keys and validation still apply.
+            # Keep two homes per script for alternating callers. Within each
+            # home, preserve all provider selections and execution contexts.
             plans.pop(plan_key, None)
             plans[plan_key] = exec_plan
-            variants: dict[str, int] = {}
+            homes: dict[str, set[str]] = {}
             for key in reversed(list(plans)):
                 plan = plans[key]
                 if not isinstance(plan, dict):
@@ -1962,6 +1962,8 @@ class BinProvider(BaseModel):
                 ):
                     del plans[key]
                     continue
+                if not isinstance(home, str) or not os.path.isabs(home):
+                    continue
                 try:
                     context = json.loads(plan.get("run_context", ""))
                 except (TypeError, ValueError):
@@ -1970,9 +1972,11 @@ class BinProvider(BaseModel):
                     context.get("script_path") if isinstance(context, dict) else None
                 )
                 if isinstance(script, str):
-                    variants[script] = variants.get(script, 0) + 1
-                    if variants[script] > 2:
+                    recent = homes.setdefault(script, set())
+                    if home not in recent and len(recent) >= 2:
                         del plans[key]
+                    else:
+                        recent.add(home)
             record["script_exec_plans"] = plans
         cache[cache_key] = record
         try:
