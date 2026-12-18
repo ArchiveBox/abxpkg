@@ -1,5 +1,6 @@
 __package__ = "abxpkg"
 
+import errno
 import logging as py_logging
 import os
 import re
@@ -168,6 +169,27 @@ ENV_PROJECTED_VERSION_PATH: ContextVar[Path | None] = ContextVar(
     default=None,
 )
 _MUTATION_LOCK_STATE = threading.local()
+
+
+def _mutation_lock_dir(directory: Path) -> Path:
+    # Processes sharing an install root must agree even with different UIDs
+    # and private TMPDIRs. Docker keeps /dev/shm writable on a read-only root.
+    def prepare(directory: Path) -> Path:
+        directory.mkdir(exist_ok=True, mode=0o1777)
+        # The image may already contain the directory. In that case only
+        # the chmod which undoes umask encounters the read-only mount.
+        try:
+            directory.chmod(0o1777)
+        except PermissionError:
+            pass  # Another user created the sticky directory.
+        return directory
+
+    try:
+        return prepare(directory)
+    except OSError as exc:
+        if exc.errno != errno.EROFS:
+            raise
+        return prepare(Path("/dev/shm") / directory.name)
 
 
 def mutation_locked(method=None, *, installation=False):
@@ -679,16 +701,16 @@ class BinProvider(BaseModel):
     @contextmanager
     def mutation_lock(self, *, installation: bool = False):
         """Lock one root across instances, threads, and processes."""
-        lock_path = self.mutation_lock_path(installation=installation)
-        if lock_path is None or self.dry_run:
+        lock_path = (
+            None if self.dry_run else self.mutation_lock_path(installation=installation)
+        )
+        if lock_path is None:
             yield False
             return
 
-        lock_path.parent.mkdir(parents=True, exist_ok=True, mode=0o1777)
-        try:
-            lock_path.parent.chmod(0o1777)
-        except PermissionError:
-            pass
+        # Temporary directories can be cleaned between calls in a long-lived
+        # worker. Prepare the actual lock only on acquisition, never on lookup.
+        lock_path = _mutation_lock_dir(lock_path.parent) / lock_path.name
         process_id = os.getpid()
         state_pid = getattr(_MUTATION_LOCK_STATE, "pid", None)
         if state_pid != process_id:

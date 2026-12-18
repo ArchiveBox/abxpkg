@@ -206,11 +206,16 @@ class YarnProvider(BinProvider):
         if not no_cache and self._INSTALLER_BINARY and self._INSTALLER_BINARY.is_valid:
             loaded = self._INSTALLER_BINARY
         else:
-            env_provider = EnvProvider(install_root=None, bin_dir=None)
-            env_provider.PATH = env_provider._merge_PATH(
-                self.PATH,
-                PATH=env_provider.PATH,
-                prepend=True,
+            # The caller can deliberately isolate Node from a global Yarn
+            # installation. Respect its PATH instead of adding system prefixes.
+            env_provider = EnvProvider(
+                install_root=None,
+                bin_dir=None,
+                PATH=self._merge_PATH(
+                    self.PATH,
+                    PATH=os.environ.get("PATH", os.defpath),
+                    prepend=True,
+                ),
             )
             installer_provider_names = self.INSTALLER_BINPROVIDERS
             assert installer_provider_names is not None
