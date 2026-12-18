@@ -1,5 +1,6 @@
 __package__ = "abxpkg"
 
+import errno
 import logging as py_logging
 import os
 import re
@@ -684,11 +685,21 @@ class BinProvider(BaseModel):
             yield False
             return
 
-        lock_path.parent.mkdir(parents=True, exist_ok=True, mode=0o1777)
+        # Keep the common lock namespace across users and TMPDIR overrides.
+        # Only fall back when the container cannot prepare it on its root mount.
         try:
-            lock_path.parent.chmod(0o1777)
-        except PermissionError:
-            pass
+            lock_path.parent.mkdir(parents=True, exist_ok=True, mode=0o1777)
+            try:
+                lock_path.parent.chmod(0o1777)
+            except PermissionError:
+                pass
+        except OSError as exc:
+            if exc.errno != errno.EROFS:
+                raise
+            lock_path = (
+                Path(tempfile.gettempdir()) / lock_path.parent.name / lock_path.name
+            )
+            lock_path.parent.mkdir(parents=True, exist_ok=True, mode=0o1777)
         process_id = os.getpid()
         state_pid = getattr(_MUTATION_LOCK_STATE, "pid", None)
         if state_pid != process_id:
