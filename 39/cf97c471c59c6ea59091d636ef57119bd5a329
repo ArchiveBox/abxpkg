@@ -1,0 +1,19 @@
+abxpkg/binprovider.py
+  s_88eb1ab366813f::t_1b36ef59e16fa4 1940-1941,1944,1965-1966,1975-1976,1978-1979
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "39cf97c471c59c6ea59091d636ef57119bd5a329",
+  "prompts": {},
+  "sessions": {
+    "s_88eb1ab366813f": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a283df-194a-7342-8450-526a411dc361",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Nick Sweeting <git@sweeting.me>"
+    }
+  }
+}
