@@ -109,6 +109,29 @@ assert indexes
 again = browser.install()
 assert again.loaded_abspath == browser.loaded_abspath
 assert indexes == {p.name: p.stat().st_mtime_ns for p in lists.iterdir() if p.is_file() and p.name != 'lock'}
+# A replacement container can retain the same browser launcher but have a
+# different set of system libraries. Check both normal and fast cache reads.
+from abxpkg.config import _fingerprints_match
+provider = browser.loaded_binprovider
+info = provider.get_cache_info('chromium', browser.loaded_abspath)
+fingerprint = provider._fingerprint_paths(info['fingerprint_paths'])
+assert _fingerprints_match(fingerprint)
+assert not _fingerprints_match(fingerprint[:1])
+loader = Path('/etc/ld.so.cache')
+assert str(loader) in {item['path'] for item in fingerprint}
+assert provider.load_cached_binary('chromium', browser.loaded_abspath)
+# In this disposable container move the actual loader cache out of the way.
+# Leaving the launcher untouched reproduces the stale mounted volume.
+os.seteuid(0)
+saved = loader.rename('/etc/ld.so.cache.abxpkg-test')
+try:
+    os.seteuid(run_as_uid)
+    assert not _fingerprints_match(fingerprint)
+    assert provider.load_cached_binary('chromium', browser.loaded_abspath) is None
+finally:
+    os.seteuid(0)
+    saved.rename(loader)
+    os.seteuid(run_as_uid)
 print('PASS: empty-index install, stable Chrome DOM, unchanged indexes on reuse')
 """.replace("__RUN_AS_UID__", str(run_as_uid))
     try:

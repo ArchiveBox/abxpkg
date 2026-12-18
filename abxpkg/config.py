@@ -695,6 +695,18 @@ def _realpath(
     return result
 
 
+def _browser_library_cache(path: str) -> str | None:
+    # A mounted Chrome launcher can outlive the container that installed
+    # its shared libraries. ldconfig rebuilds this file when APT changes them.
+    if (
+        sys.platform == "linux"
+        and path.endswith(("/chromium", "/chrome", "/chrome-headless-shell"))
+        and os.path.isfile("/etc/ld.so.cache")
+    ):
+        return os.path.realpath("/etc/ld.so.cache")
+    return None
+
+
 def _fingerprints_match(
     raw_fingerprints: object,
     current_fingerprints: object = None,
@@ -720,6 +732,15 @@ def _fingerprints_match(
         mtime_ns = fingerprint.get("mtime_ns")
         if not isinstance(raw_path, str) or not isinstance(mtime_ns, int):
             return False
+        # Fast request projections read the stored paths without constructing
+        # a provider. Reject old launcher-only entries on this path too.
+        if index == 0 and current_fingerprints is None:
+            loader = _browser_library_cache(raw_path)
+            if loader and not any(
+                isinstance(item, dict) and item.get("path") == loader
+                for item in raw_fingerprints
+            ):
+                return False
         if isinstance(current_fingerprints, list):
             current = current_fingerprints[index]
         else:

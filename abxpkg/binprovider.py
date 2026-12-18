@@ -107,6 +107,7 @@ from .exceptions import (
     BinProviderUpdateError,
 )
 from .config import (
+    _browser_library_cache,
     _exec_home,
     _fingerprints_match,
     apply_exec_env,
@@ -905,11 +906,13 @@ class BinProvider(BaseModel):
     ) -> dict[str, list[Path]] | None:
         if not self.install_root:
             return None
-        return {
-            "fingerprint_paths": [
-                Path(abspath).expanduser().resolve(strict=False),
-            ],
-        }
+        target = Path(abspath).expanduser().resolve(strict=False)
+        # Include the same library state for the owning provider and for
+        # env/bin links that project the browser into another runtime.
+        paths = [target]
+        if loader := _browser_library_cache(str(target)):
+            paths.append(Path(loader))
+        return {"fingerprint_paths": paths}
 
     class CacheFingerprint(TypedDict):
         path: str
