@@ -171,6 +171,28 @@ ENV_PROJECTED_VERSION_PATH: ContextVar[Path | None] = ContextVar(
 _MUTATION_LOCK_STATE = threading.local()
 
 
+@functools.cache
+def _mutation_lock_dir() -> Path:
+    # Processes sharing an install root must agree even with different UIDs
+    # and private TMPDIRs. Docker keeps /dev/shm writable on a read-only root.
+    def prepare(directory: Path) -> Path:
+        directory.mkdir(exist_ok=True, mode=0o1777)
+        # The image may already contain the directory. In that case only
+        # the chmod which undoes umask encounters the read-only mount.
+        try:
+            directory.chmod(0o1777)
+        except PermissionError:
+            pass  # Another user created the sticky directory.
+        return directory
+
+    try:
+        return prepare(Path("/tmp/abxpkg-mutation-locks"))
+    except OSError as exc:
+        if exc.errno != errno.EROFS:
+            raise
+        return prepare(Path("/dev/shm/abxpkg-mutation-locks"))
+
+
 def mutation_locked(method=None, *, installation=False):
     """Serialize cache writes or a provider's complete installation lifecycle."""
     if method is None:
@@ -675,31 +697,18 @@ class BinProvider(BaseModel):
             return None
         lock_name = hashlib.sha256(str(root).encode()).hexdigest()
         suffix = ".install.lock" if installation else ".lock"
-        return Path("/tmp/abxpkg-mutation-locks") / f"{lock_name}{suffix}"
+        return _mutation_lock_dir() / f"{lock_name}{suffix}"
 
     @contextmanager
     def mutation_lock(self, *, installation: bool = False):
         """Lock one root across instances, threads, and processes."""
-        lock_path = self.mutation_lock_path(installation=installation)
-        if lock_path is None or self.dry_run:
+        lock_path = (
+            None if self.dry_run else self.mutation_lock_path(installation=installation)
+        )
+        if lock_path is None:
             yield False
             return
 
-        # Keep the common lock namespace across users and TMPDIR overrides.
-        # Only fall back when the container cannot prepare it on its root mount.
-        try:
-            lock_path.parent.mkdir(parents=True, exist_ok=True, mode=0o1777)
-            try:
-                lock_path.parent.chmod(0o1777)
-            except PermissionError:
-                pass
-        except OSError as exc:
-            if exc.errno != errno.EROFS:
-                raise
-            lock_path = (
-                Path(tempfile.gettempdir()) / lock_path.parent.name / lock_path.name
-            )
-            lock_path.parent.mkdir(parents=True, exist_ok=True, mode=0o1777)
         process_id = os.getpid()
         state_pid = getattr(_MUTATION_LOCK_STATE, "pid", None)
         if state_pid != process_id:
