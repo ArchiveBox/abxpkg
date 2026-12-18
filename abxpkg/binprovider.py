@@ -1933,34 +1933,46 @@ class BinProvider(BaseModel):
             plans = dict(raw_plans) if isinstance(raw_plans, dict) else {}
             if plans.get(plan_key) == exec_plan:
                 return
-            # Script and dependency upgrades key new plans, and a plan whose
-            # fingerprinted files changed can never validate again. Every warm
-            # hook launch parses this whole file, so keep only live plans, as
-            # request_exec_projections already do (a long-lived lib reached
-            # 32MB of derived.env, making each warm launch several times slower).
-            # Plans for the same runtime share most of their ancestors.
-            # Reuse path resolution only within this pruning pass. Each
-            # fingerprint still checks the file's current metadata.
+            # Every warm hook parses this whole file. Drop changed scripts and
+            # deleted homes, sharing path resolution only during this validation.
             realpaths: dict[str, str] = {}
-            # CI keeps the same scripts and binaries across temporary homes.
-            # Their fingerprints stay valid after teardown, but every new
-            # HOME would otherwise add another plan to every cache rewrite.
-            for key, plan in list(plans.items()):
+            # pytest can keep every isolated HOME alive until the job ends.
+            # Keep the last two contexts per script for alternating callers.
+            # Eviction causes a cold lookup. Full keys and validation still apply.
+            plans.pop(plan_key, None)
+            plans[plan_key] = exec_plan
+            variants: dict[str, int] = {}
+            for key in reversed(list(plans)):
+                plan = plans[key]
                 if not isinstance(plan, dict):
                     del plans[key]
                     continue
                 base = plan.get("env_base")
                 home = base.get("HOME") if isinstance(base, dict) else None
-                if (
-                    isinstance(home, str)
-                    and os.path.isabs(home)
-                    and not os.path.isdir(home)
-                ) or not _fingerprints_match(
-                    plan.get("fingerprint"),
-                    realpaths=realpaths,
+                if key != plan_key and (
+                    (
+                        isinstance(home, str)
+                        and os.path.isabs(home)
+                        and not os.path.isdir(home)
+                    )
+                    or not _fingerprints_match(
+                        plan.get("fingerprint"),
+                        realpaths=realpaths,
+                    )
                 ):
                     del plans[key]
-            plans[plan_key] = exec_plan
+                    continue
+                try:
+                    context = json.loads(plan.get("run_context", ""))
+                except (TypeError, ValueError):
+                    continue
+                script = (
+                    context.get("script_path") if isinstance(context, dict) else None
+                )
+                if isinstance(script, str):
+                    variants[script] = variants.get(script, 0) + 1
+                    if variants[script] > 2:
+                        del plans[key]
             record["script_exec_plans"] = plans
         cache[cache_key] = record
         try:

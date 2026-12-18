@@ -4971,6 +4971,13 @@ def test_script_plans_drop_removed_homes_but_keep_live_ones(tmp_path):
     assert run(second) == {str(first), str(second)}
     shutil.rmtree(first)
     assert run(third) == {str(second), str(third)}
+    # pytest keeps earlier homes on disk until the whole job finishes.
+    # Their shared Node cache must stay bounded even before that cleanup.
+    previous = third
+    for i in range(5):
+        current = tmp_path / f"home-{i}"
+        assert run(current) == {str(previous), str(current)}
+        previous = current
 
 
 def test_resolve_script_exec_matches_warm_wrapper_exec(tmp_path):

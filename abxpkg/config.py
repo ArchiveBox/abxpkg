@@ -1246,9 +1246,10 @@ def save_derived_cache(
 ) -> None:
     values = load_dotenv_values(dotenv_path)
     if cache:
+        # Keep provider lookup order deterministic, but preserve insertion
+        # order inside script_exec_plans for eviction across processes.
         values[DERIVED_CACHE_KEY] = json.dumps(
-            cache,
-            sort_keys=True,
+            dict(sorted(cache.items())),
             separators=(",", ":"),
         )
     else:
