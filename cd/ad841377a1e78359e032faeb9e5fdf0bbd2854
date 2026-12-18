@@ -1,0 +1,25 @@
+tests/test_puppeteer_empty_apt.py
+  s_3edee46b0f31d6::t_b0433105d481f5 123-125
+  s_3edee46b0f31d6::t_cb568a49dbd6dd 112-122
+  s_3edee46b0f31d6::t_013bda6469e04c 126-134
+abxpkg/config.py
+  s_3edee46b0f31d6::t_d718a16d39e7f0 698-709,735-743
+abxpkg/binprovider.py
+  s_3edee46b0f31d6::t_d718a16d39e7f0 110,909-915
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "cdad841377a1e78359e032faeb9e5fdf0bbd2854",
+  "prompts": {},
+  "sessions": {
+    "s_3edee46b0f31d6": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a28380-f9c0-78b0-892c-7fe6b1158a07",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Nick Sweeting <git@sweeting.me>"
+    }
+  }
+}
