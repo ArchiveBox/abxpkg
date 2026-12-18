@@ -1,0 +1,24 @@
+abxpkg/config.py
+  s_88eb1ab366813f::t_b92e76239ed663 1249-1250,1252
+abxpkg/binprovider.py
+  s_88eb1ab366813f::t_997cffe551ba53 1942-1946,1952-1961,1964-1973
+  s_88eb1ab366813f::t_709da15c2d430d 1936-1937,1939-1941,1974-1975
+tests/test_cli.py
+  s_88eb1ab366813f::t_1a16ea1635cbf3 4974-4980
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "3aaf210ff52a760836d4859962708d7a40868d9f",
+  "prompts": {},
+  "sessions": {
+    "s_88eb1ab366813f": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a283df-194a-7342-8450-526a411dc361",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Nick Sweeting <git@sweeting.me>"
+    }
+  }
+}
