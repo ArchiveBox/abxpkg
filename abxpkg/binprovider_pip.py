@@ -507,8 +507,7 @@ class PipProvider(BinProvider):
         """
         from .binary import Binary
 
-        # Use ``self.INSTALLER_BINARY`` so pip's auto-install logic
-        # kicks in if env's pip is missing/broken.
+        # Search only uses an existing pip. Bootstrap belongs to setup.
         installer = self.INSTALLER_BINARY(no_cache=bool(context.get("no_cache", False)))
         assert installer and installer.loaded_abspath
         proc = self.exec(

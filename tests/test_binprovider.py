@@ -1448,3 +1448,26 @@ os.close(read_fd)
             },
         )
         assert loaded.docs_url() == "https://pypi.org/project/pip_search"
+
+
+def test_metadata_probes_without_package_managers(tmp_path):
+    # Run with an empty search path so even developer machines with both
+    # installers exercise read-only discovery on a clean host.
+    subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            """
+from abxpkg import PnpmProvider, UvProvider
+assert UvProvider(install_root=None)._version_from_uv_metadata("black", no_cache=True) is None
+assert PnpmProvider(install_root=None)._node_modules_dir() is None
+""",
+        ],
+        env={
+            "PATH": str(tmp_path),
+            "HOME": str(tmp_path),
+            "ABXPKG_LIB_DIR": str(tmp_path),
+        },
+        check=True,
+        timeout=20,
+    )

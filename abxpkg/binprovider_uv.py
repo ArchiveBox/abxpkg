@@ -33,6 +33,7 @@ from .binprovider import (
     remap_kwargs,
 )
 from .config import load_derived_cache
+from .exceptions import BinProviderUnavailableError
 from .logging import format_command, format_subprocess_output, get_logger
 from .semver import SemVer
 
@@ -294,8 +295,6 @@ class UvProvider(BinProvider):
                 return loaded
 
         if not install:
-            from .exceptions import BinProviderUnavailableError
-
             raise BinProviderUnavailableError(
                 self.__class__.__name__,
                 self.INSTALLER_BIN,
@@ -940,7 +939,13 @@ class UvProvider(BinProvider):
         try:
             uv_abspath = self.INSTALLER_BINARY(no_cache=no_cache).loaded_abspath
             assert uv_abspath
-        except (AssertionError, OSError, RuntimeError, ValueError):
+        except (
+            AssertionError,
+            BinProviderUnavailableError,
+            OSError,
+            RuntimeError,
+            ValueError,
+        ):
             return None
         proc = self.exec(
             bin_name=uv_abspath,

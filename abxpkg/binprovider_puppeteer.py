@@ -266,6 +266,15 @@ class PuppeteerProvider(BinProvider):
                 resolved_provider=node_loaded.loaded_binprovider,
                 cache_kind="dependency",
             )
+        # setup() supplies the caller's install policy explicitly. Direct
+        # installer requests use the provider policy and the same pnpm path.
+        if install and not self.dry_run:
+            self._INSTALLER_BINARY = self._cli_binary(
+                postinstall_scripts=bool(self.postinstall_scripts),
+                min_release_age=self.min_release_age or 0.0,
+                no_cache=no_cache,
+            )
+            return self._INSTALLER_BINARY
         raise BinProviderUnavailableError(
             self.__class__.__name__,
             self.INSTALLER_BIN,
@@ -356,7 +365,7 @@ class PuppeteerProvider(BinProvider):
                 preserve_root=True,
             )
         try:
-            cached = self.INSTALLER_BINARY(no_cache=no_cache, install=True)
+            cached = self.INSTALLER_BINARY(no_cache=no_cache)
         except Exception:
             cached = None
         if cached and cached.loaded_abspath:

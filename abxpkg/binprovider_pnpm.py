@@ -201,6 +201,7 @@ class PnpmProvider(BinProvider):
         except (
             AssertionError,
             BinProviderInstallError,
+            BinProviderUnavailableError,
             BinaryInstallError,
             OSError,
             ValueError,
@@ -409,6 +410,7 @@ class PnpmProvider(BinProvider):
             AssertionError,
             BinaryLoadError,
             BinProviderInstallError,
+            BinProviderUnavailableError,
             BinaryInstallError,
             OSError,
             ValueError,
@@ -869,6 +871,7 @@ class PnpmProvider(BinProvider):
         except (
             AssertionError,
             BinProviderInstallError,
+            BinProviderUnavailableError,
             BinaryInstallError,
             OSError,
             ValueError,
@@ -1013,6 +1016,7 @@ class PnpmProvider(BinProvider):
         except (
             AssertionError,
             BinProviderInstallError,
+            BinProviderUnavailableError,
             BinaryInstallError,
             OSError,
             ValueError,
@@ -1449,6 +1453,7 @@ class PnpmProvider(BinProvider):
         except (
             AssertionError,
             BinProviderInstallError,
+            BinProviderUnavailableError,
             BinaryInstallError,
             OSError,
             ValueError,
