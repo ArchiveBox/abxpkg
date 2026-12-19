@@ -1418,7 +1418,12 @@ async function installExtension(extension, options = {}) {
         console.error(`[❌] Failed to unpack ${extension.crx_path}:`, error.message);
         return false;
     } finally {
-        if (temporaryDir) await fs.promises.rm(temporaryDir, { recursive: true, force: true });
+        if (temporaryDir) {
+            // Temp-file cleanup must preserve the extractor's result.
+            await fs.promises.rm(temporaryDir, { recursive: true, force: true }).catch(error => {
+                console.warn(`Failed to remove ${temporaryDir}:`, error.message);
+            });
+        }
     }
 
     if (!fs.existsSync(manifest_path)) {

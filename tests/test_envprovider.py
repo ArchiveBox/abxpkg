@@ -1,3 +1,4 @@
+import os
 import sys
 import tempfile
 from pathlib import Path
@@ -5,12 +6,29 @@ from pathlib import Path
 import pytest
 
 from abxpkg import Binary, EnvProvider, PipProvider, SemVer
-from abxpkg.config import load_derived_cache
+from abxpkg.config import apply_exec_env, load_derived_cache
 from abxpkg.exceptions import BinaryUninstallError
 from abxpkg.windows_compat import IS_WINDOWS
 
 
 class TestEnvProvider:
+    def test_exec_env_path_sentinels(self, tmp_path):
+        first, second = str(tmp_path), str(Path(sys.executable).parent)
+        for marker in {os.pathsep, ":"}:
+            env = {"PATH": first}
+            apply_exec_env({"PATH": marker + second}, env)
+            assert env["PATH"] == os.pathsep.join([first, second])
+            apply_exec_env({"PATH": second + marker}, env)
+            assert env["PATH"] == os.pathsep.join([second, first, second])
+        if IS_WINDOWS:
+            for value in ("C:", r"C:\tools;D:"):
+                apply_exec_env({"PATH": value}, env)
+                assert env["PATH"] == value
+            for value in (";C:", ":C:"):
+                env = {"PATH": first}
+                apply_exec_env({"PATH": value}, env)
+                assert env["PATH"] == first + ";C:"
+
     def test_installer_binary_uses_fixed_version_override(self):
         provider = EnvProvider(postinstall_scripts=True, min_release_age=0)
 

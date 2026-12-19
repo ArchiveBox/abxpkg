@@ -238,6 +238,9 @@ def link_binary(source: Path, link_path: Path) -> Path:
     then — if everything fails — return ``source`` unchanged so the
     binary is still usable even when no managed shim could be written.
 
+    Windows batch and PowerShell wrappers and Scoop executables with
+    adjacent .shim files stay beside the files they locate at runtime.
+
     Windows name adjustment: callers typically build ``link_path =
     bin_dir / bin_name`` where ``bin_name`` is the suffix-less logical
     name (``python``, ``black`` …). Windows' ``shutil.which`` /
