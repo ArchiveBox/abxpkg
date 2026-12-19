@@ -1,0 +1,23 @@
+abxpkg/cli.py
+  s_3edee46b0f31d6::t_46e179a154f5ea 621-622,626,979
+abxpkg/config.py
+  s_3edee46b0f31d6::t_0163e1f1ed1480 849,855,857-864,1146
+tests/test_cli.py
+  s_3edee46b0f31d6::t_4a31a73c4cdd8b 4983-4984,4998-5001,5024-5045
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "fa6219985830727fc80d06bc22ccfc7140b969b6",
+  "prompts": {},
+  "sessions": {
+    "s_3edee46b0f31d6": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a28380-f9c0-78b0-892c-7fe6b1158a07",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Nick Sweeting <git@sweeting.me>"
+    }
+  }
+}
