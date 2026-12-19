@@ -1,68 +1,78 @@
+from .conftest import (
+    _berry_provider,
+    _classic_provider,
+    _run_with_lib_dir,
+)
 import logging
 import tempfile
+import textwrap
 from pathlib import Path
 
 import pytest
 
 from abxpkg import Binary, SemVer, YarnProvider
-from abxpkg.base_types import bin_abspath
 from abxpkg.exceptions import BinaryInstallError, BinProviderInstallError
 
 
 class TestYarnProvider:
-    @classmethod
-    def _provider_for_kind(cls, kind: str, **kwargs) -> YarnProvider:
-        assert kind in {"classic", "berry"}
-        version_threshold = SemVer.parse("2.0.0")
-        current_path = str(YarnProvider(**kwargs).PATH)
-        if kind == "berry":
-            berry_alias = bin_abspath("yarn-berry", PATH=current_path) or bin_abspath(
-                "yarn-berry",
-            )
-            assert berry_alias is not None, (
-                "Could not resolve the globally installed yarn-berry alias on PATH"
-            )
-            berry_link = berry_alias.readlink() if berry_alias.is_symlink() else None
-            berry_bin_dir = (
-                (berry_alias.parent / berry_link).parent
-                if berry_link and not berry_link.is_absolute()
-                else (berry_link or berry_alias).parent
-            )
-            candidate_path = ":".join(
-                dict.fromkeys(
-                    [
-                        str(berry_bin_dir),
-                        *[entry for entry in current_path.split(":") if entry],
-                    ],
-                ),
-            )
-            provider = YarnProvider(PATH=candidate_path, **kwargs)
-            installer = provider.INSTALLER_BINARY()
-            version = installer.loaded_version
-            assert (
-                version is not None
-                and version_threshold is not None
-                and (version >= version_threshold)
-            ), "yarn-berry must resolve to a Yarn 2+ installer"
-            return provider
+    def test_managed_install_bootstraps_yarn_only_when_requested(
+        self,
+        tmp_path,
+        test_machine,
+    ):
+        npm = Path(test_machine.require_tool("npm")).resolve()
+        node = Path(test_machine.require_tool("node")).resolve()
+        host_bin = tmp_path / "host-bin"
+        host_bin.mkdir()
+        (host_bin / "npm").symlink_to(npm)
+        (host_bin / "node").symlink_to(node)
+        proc = _run_with_lib_dir(
+            str(tmp_path / "lib"),
+            textwrap.dedent(
+                """
+                import os
+                import shutil
+                from pathlib import Path
 
-        provider = YarnProvider(PATH=current_path, **kwargs)
-        installer = provider.INSTALLER_BINARY()
-        version = installer.loaded_version
-        assert (
-            version is not None
-            and version_threshold is not None
-            and (version < version_threshold)
-        ), "ambient yarn on PATH must resolve to Yarn 1.x for classic coverage"
-        return provider
+                from abxpkg import SemVer, YarnProvider
+                from abxpkg.exceptions import BinaryLoadError
 
-    @classmethod
-    def _berry_provider(cls, **kwargs) -> YarnProvider:
-        return cls._provider_for_kind("berry", **kwargs)
+                for key in ("YARN_BINARY", "ABXPKG_YARN_ROOT", "ABXPKG_NPM_ROOT"):
+                    os.environ.pop(key, None)
+                assert shutil.which("yarn") is None
+                lib_dir = Path(os.environ["ABXPKG_LIB_DIR"])
+                installer_path = lib_dir / "npm" / "node_modules" / ".bin" / "yarn"
+                provider = YarnProvider(postinstall_scripts=False, min_release_age=3)
 
-    @classmethod
-    def _classic_provider(cls, **kwargs) -> YarnProvider:
-        return cls._provider_for_kind("classic", **kwargs)
+                try:
+                    provider.INSTALLER_BINARY()
+                except BinaryLoadError:
+                    pass
+                else:
+                    raise AssertionError("Yarn lookup unexpectedly found an installer")
+                assert not installer_path.exists()
+
+                installed = provider.install("cowsay")
+                assert installed is not None
+                assert installed.loaded_abspath == (
+                    lib_dir / "yarn" / "node_modules" / ".bin" / "cowsay"
+                )
+                assert "Hello" in installed.exec(cmd=("Hello",), quiet=True).stdout
+                resolved = YarnProvider().INSTALLER_BINARY(no_cache=True)
+                assert resolved.loaded_abspath == installer_path
+                assert resolved.loaded_binprovider.name == "npm"
+                assert resolved.loaded_version >= SemVer("4.10.0")
+                assert set((lib_dir / "yarn" / ".yarnrc.yml").read_text().splitlines()) == {
+                    "nodeLinker: node-modules",
+                    "npmMinimalAgeGate: 3d",
+                    "enableScripts: false",
+                }
+                """,
+            ),
+            extra_env={"PATH": str(host_bin), "NPM_BINARY": str(host_bin / "npm")},
+            cwd=tmp_path,
+        )
+        assert proc.returncode == 0, proc.stderr
 
     def test_install_root_alias_installs_into_the_requested_prefix(self, test_machine):
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -80,8 +90,10 @@ class TestYarnProvider:
             test_machine.assert_shallow_binary_loaded(installed)
             assert installed is not None
             assert installed.loaded_abspath is not None
-            assert provider.install_root == install_root
-            assert provider.bin_dir == install_root / "node_modules" / ".bin"
+            assert provider.install_root == install_root.resolve()
+            assert (
+                provider.bin_dir == (install_root / "node_modules" / ".bin").resolve()
+            )
             assert installed.loaded_abspath.parent == provider.bin_dir
             # The auto-initialized install_root project dir must exist on disk.
             assert (install_root / "package.json").exists()
@@ -102,7 +114,7 @@ class TestYarnProvider:
             ambient_provider = YarnProvider(
                 install_root=temp_dir_path / "ambient-yarn",
                 postinstall_scripts=True,
-                min_release_age=0,
+                min_release_age=3,
             ).get_provider_with_overrides(
                 overrides={"zx": {"install_args": ["zx@7.2.3"]}},
             )
@@ -119,7 +131,7 @@ class TestYarnProvider:
                 PATH=str(ambient_provider.bin_dir),
                 install_root=install_root,
                 postinstall_scripts=True,
-                min_release_age=0,
+                min_release_age=3,
             )
 
             installed = provider.install("zx", min_version=SemVer("8.8.0"))
@@ -127,8 +139,10 @@ class TestYarnProvider:
             test_machine.assert_shallow_binary_loaded(installed)
             assert installed is not None
             assert installed.loaded_abspath is not None
-            assert provider.install_root == install_root
-            assert provider.bin_dir == install_root / "node_modules" / ".bin"
+            assert provider.install_root == install_root.resolve()
+            assert (
+                provider.bin_dir == (install_root / "node_modules" / ".bin").resolve()
+            )
             assert installed.loaded_abspath.parent == provider.bin_dir
             assert installed.loaded_abspath != ambient_installed.loaded_abspath
             assert installed.loaded_version is not None
@@ -140,7 +154,7 @@ class TestYarnProvider:
             provider = YarnProvider(
                 install_root=Path(temp_dir) / "yarn",
                 postinstall_scripts=True,
-                min_release_age=0,
+                min_release_age=3,
             )
             installed, _ = test_machine.exercise_provider_lifecycle(
                 provider,
@@ -160,7 +174,7 @@ class TestYarnProvider:
             old_provider = YarnProvider(
                 install_root=yarn_prefix,
                 postinstall_scripts=True,
-                min_release_age=0,
+                min_release_age=3,
             ).get_provider_with_overrides(
                 overrides={"zx": {"install_args": ["zx@7.2.3"]}},
             )
@@ -171,7 +185,7 @@ class TestYarnProvider:
             upgraded = YarnProvider(
                 install_root=yarn_prefix,
                 postinstall_scripts=True,
-                min_release_age=0,
+                min_release_age=3,
             ).install("zx", min_version=SemVer("8.8.0"))
             test_machine.assert_shallow_binary_loaded(
                 upgraded,
@@ -187,7 +201,7 @@ class TestYarnProvider:
         test_machine,
     ):
         with tempfile.TemporaryDirectory() as tmpdir:
-            strict_provider = self._berry_provider(
+            strict_provider = _berry_provider(
                 install_root=Path(tmpdir) / "strict-yarn",
                 postinstall_scripts=True,
                 min_release_age=36500,
@@ -203,57 +217,59 @@ class TestYarnProvider:
             assert yarnrc.exists()
             assert "npmMinimalAgeGate: 36500d" in yarnrc.read_text()
 
-            direct_override = strict_provider.install("zx", min_release_age=0)
+            direct_override = strict_provider.install("zx", min_release_age=3)
             test_machine.assert_shallow_binary_loaded(direct_override)
-            assert strict_provider.uninstall("zx", min_release_age=0)
+            assert strict_provider.uninstall("zx", min_release_age=3)
 
-            # After the override, the .yarnrc.yml entry must have been
-            # rewritten away (no longer enforces the strict gate).
-            assert "npmMinimalAgeGate" not in yarnrc.read_text()
+            # After the override, the .yarnrc.yml entry must reflect the
+            # requested action-level release-age gate.
+            assert "npmMinimalAgeGate: 3d" in yarnrc.read_text()
 
             binary = Binary(
                 name="zx",
                 binproviders=[
-                    self._berry_provider(
+                    _berry_provider(
                         install_root=Path(tmpdir) / "binary-yarn",
                         postinstall_scripts=True,
                         min_release_age=36500,
                     ),
                 ],
                 postinstall_scripts=True,
-                min_release_age=0,
+                min_release_age=3,
             )
             installed = binary.install()
             test_machine.assert_shallow_binary_loaded(installed)
 
-    def test_min_release_age_pins_to_older_version_when_strict(self):
+    def test_min_release_age_pins_to_older_version_when_strict(self, test_machine):
+        min_days = test_machine.npm_release_age_excluding_latest("zx")
         with tempfile.TemporaryDirectory() as tmpdir:
-            strict_provider = self._berry_provider(
+            strict_provider = _berry_provider(
                 install_root=Path(tmpdir) / "yarn",
                 postinstall_scripts=True,
-                min_release_age=365,
+                min_release_age=min_days,
             )
             assert strict_provider.supports_min_release_age("install")
             installed = strict_provider.install("zx")
             assert installed is not None
             assert installed.loaded_version is not None
-            ceiling = SemVer.parse("8.8.0")
-            assert ceiling is not None
-            # zx 8.8.x was published too recently to clear a 365-day gate.
-            assert installed.loaded_version < ceiling
+            test_machine.assert_npm_release_age_gate(
+                "zx",
+                installed.loaded_version,
+                min_days,
+            )
             # Side effect: the .yarnrc.yml records the gate.
             yarnrc = Path(tmpdir) / "yarn" / ".yarnrc.yml"
             assert yarnrc.exists()
-            assert "npmMinimalAgeGate: 365d" in yarnrc.read_text()
+            assert f"npmMinimalAgeGate: {min_days}d" in yarnrc.read_text()
 
     def test_provider_defaults_and_binary_overrides_enforce_postinstall_scripts(
         self,
     ):
         with tempfile.TemporaryDirectory() as tmpdir:
-            strict_provider = self._berry_provider(
+            strict_provider = _berry_provider(
                 install_root=Path(tmpdir) / "strict-yarn",
                 postinstall_scripts=False,
-                min_release_age=0,
+                min_release_age=3,
             ).get_provider_with_overrides(
                 overrides={"optipng": {"install_args": ["optipng-bin"]}},
             )
@@ -272,10 +288,10 @@ class TestYarnProvider:
 
             # Use a fresh prefix for the override case so we don't reuse the
             # cached package from the previous --mode skip-build run.
-            override_provider = self._berry_provider(
+            override_provider = _berry_provider(
                 install_root=Path(tmpdir) / "override-yarn",
                 postinstall_scripts=False,
-                min_release_age=0,
+                min_release_age=3,
             ).get_provider_with_overrides(
                 overrides={"optipng": {"install_args": ["optipng-bin"]}},
             )
@@ -295,16 +311,16 @@ class TestYarnProvider:
             binary = Binary(
                 name="optipng",
                 binproviders=[
-                    self._berry_provider(
+                    _berry_provider(
                         install_root=Path(tmpdir) / "binary-yarn",
                         postinstall_scripts=False,
-                        min_release_age=0,
+                        min_release_age=3,
                     ).get_provider_with_overrides(
                         overrides={"optipng": {"install_args": ["optipng-bin"]}},
                     ),
                 ],
                 postinstall_scripts=True,
-                min_release_age=0,
+                min_release_age=3,
             )
             installed = binary.install()
             assert installed is not None
@@ -317,10 +333,10 @@ class TestYarnProvider:
     ):
         with tempfile.TemporaryDirectory() as tmpdir:
             install_root = Path(tmpdir) / "yarn"
-            strict_provider = self._berry_provider(
+            strict_provider = _berry_provider(
                 install_root=install_root,
                 postinstall_scripts=False,
-                min_release_age=0,
+                min_release_age=3,
             ).get_provider_with_overrides(
                 overrides={"optipng": {"install_args": ["optipng-bin"]}},
             )
@@ -335,10 +351,10 @@ class TestYarnProvider:
                 assert strict_proc.returncode == 0
 
             refreshed = (
-                self._berry_provider(
+                _berry_provider(
                     install_root=install_root,
                     postinstall_scripts=True,
-                    min_release_age=0,
+                    min_release_age=3,
                 )
                 .get_provider_with_overrides(
                     overrides={"optipng": {"install_args": ["optipng-bin"]}},
@@ -363,10 +379,10 @@ class TestYarnProvider:
     ):
         with tempfile.TemporaryDirectory() as tmpdir:
             install_root = Path(tmpdir) / "yarn"
-            strict_provider = self._berry_provider(
+            strict_provider = _berry_provider(
                 install_root=install_root,
                 postinstall_scripts=False,
-                min_release_age=0,
+                min_release_age=3,
             ).get_provider_with_overrides(
                 overrides={"optipng": {"install_args": ["optipng-bin"]}},
             )
@@ -381,10 +397,10 @@ class TestYarnProvider:
                 assert strict_proc.returncode == 0
 
             updated = (
-                self._berry_provider(
+                _berry_provider(
                     install_root=install_root,
                     postinstall_scripts=True,
-                    min_release_age=0,
+                    min_release_age=3,
                 )
                 .get_provider_with_overrides(
                     overrides={"optipng": {"install_args": ["optipng-bin"]}},
@@ -412,11 +428,11 @@ class TestYarnProvider:
                     YarnProvider(
                         install_root=Path(temp_dir) / "yarn",
                         postinstall_scripts=True,
-                        min_release_age=0,
+                        min_release_age=3,
                     ),
                 ],
                 postinstall_scripts=True,
-                min_release_age=0,
+                min_release_age=3,
             )
             test_machine.exercise_binary_lifecycle(binary)
 
@@ -425,7 +441,7 @@ class TestYarnProvider:
             provider = YarnProvider(
                 install_root=Path(temp_dir) / "yarn",
                 postinstall_scripts=True,
-                min_release_age=0,
+                min_release_age=3,
             )
             test_machine.exercise_provider_dry_run(provider, bin_name="zx")
             modules_dir = Path(temp_dir) / "yarn" / "node_modules"
@@ -438,10 +454,10 @@ class TestYarnProvider:
         # ``<install_root>/node_modules/.bin``.
         with tempfile.TemporaryDirectory() as tmpdir:
             yarn_prefix = Path(tmpdir) / "yarn"
-            provider = self._berry_provider(
+            provider = _berry_provider(
                 install_root=yarn_prefix,
                 postinstall_scripts=True,
-                min_release_age=0,
+                min_release_age=3,
             )
             provider.setup()
             yarnrc = yarn_prefix / ".yarnrc.yml"
@@ -458,10 +474,10 @@ class TestYarnProvider:
     def test_berry_supports_methods_do_not_emit_unsupported_warnings(self, caplog):
         with tempfile.TemporaryDirectory() as tmpdir:
             with caplog.at_level(logging.WARNING, logger="abxpkg.binprovider"):
-                provider = self._berry_provider(
+                provider = _berry_provider(
                     install_root=Path(tmpdir) / "yarn",
                     postinstall_scripts=False,
-                    min_release_age=0,
+                    min_release_age=3,
                 )
                 installed = provider.install("zx")
                 assert installed is not None
@@ -475,7 +491,7 @@ class TestYarnProvider:
     ):
         with tempfile.TemporaryDirectory() as tmpdir:
             with caplog.at_level(logging.WARNING, logger="abxpkg.binprovider"):
-                provider = self._classic_provider(
+                provider = _classic_provider(
                     install_root=Path(tmpdir) / "yarn",
                     postinstall_scripts=False,
                     min_release_age=365,
@@ -495,7 +511,7 @@ class TestYarnProvider:
             failing_binary = Binary(
                 name="zx",
                 binproviders=[
-                    self._berry_provider(
+                    _berry_provider(
                         install_root=Path(tmpdir) / "yarn",
                         postinstall_scripts=True,
                         min_release_age=36500,
@@ -509,3 +525,24 @@ class TestYarnProvider:
             assert failing_provider.supports_min_release_age("install")
             with pytest.raises(BinaryInstallError):
                 failing_binary.install()
+
+    def test_search_finds_real_npm_package_via_registry(self):
+        # yarn 4+ removed ``yarn search`` so YarnProvider.search hits the
+        # npm registry HTTP API directly. This test only exercises that
+        # search path — it doesn't install anything because installing
+        # via yarn requires the host's yarn workspace setup, which is
+        # exercised by the other test_*_lifecycle tests in this file.
+        with tempfile.TemporaryDirectory() as temp_dir:
+            provider = YarnProvider(
+                install_root=Path(temp_dir) / "yarn",
+                postinstall_scripts=True,
+                min_release_age=3,
+            )
+            results = provider.search("zx")
+            assert results, "yarn search zx (via npm registry) should return matches"
+            names = [r.name for r in results]
+            assert "zx" in names
+            match = next(r for r in results if r.name == "zx")
+            assert match.overrides == {"yarn": {"install_args": ["zx"]}}
+            assert match.loaded_abspath is None
+            assert match.loaded_version is None

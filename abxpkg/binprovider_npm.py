@@ -5,20 +5,24 @@ __package__ = "abxpkg"
 import os
 import sys
 import json
+import shlex
 
 from pathlib import Path
-from typing import Self
+from typing import ClassVar, Self
 
-from pydantic import Field, model_validator, TypeAdapter, computed_field
-from platformdirs import user_cache_path
+from pydantic import Field, model_validator, computed_field
+from .config import user_cache_path
 
 from .binary import Binary
+from .base_types import _HOST_BIN_PATH_ADAPTER, _INSTALL_ARGS_ADAPTER
 from .base_types import (
     BinProviderName,
     PATHStr,
     BinName,
     InstallArgs,
     HostBinPath,
+    abxpkg_cache_dir_default,
+    abxpkg_ephemeral_cache_dir_default,
     abxpkg_install_root_default,
     bin_abspath,
 )
@@ -43,6 +47,16 @@ class NpmProvider(BinProvider):
     name: BinProviderName = "npm"
     _log_emoji = "📦"
     INSTALLER_BIN: BinName = "npm"
+    INSTALLER_BINPROVIDERS: ClassVar[tuple[BinProviderName, ...] | None] = (
+        "env",
+        "node",
+        "brew",
+        "apt",
+    )
+    INSTALLER_VERSION_ARGS: ClassVar[tuple[str, ...] | None] = ()
+    FIRST_WRITER_ENV_KEYS: ClassVar[frozenset[str]] = frozenset(
+        {"NODE_MODULES_DIR", "NODE_MODULE_DIR"},
+    )
 
     PATH: PATHStr = ""  # Starts empty; setup_PATH() lazily discovers npm local/global bin dirs. When install_root is set this becomes bin_dir only, otherwise it comes from npm prefix state.
     postinstall_scripts: bool | None = Field(
@@ -63,6 +77,11 @@ class NpmProvider(BinProvider):
     # detect_euid_to_use() fills this with ``<install_root>/node_modules/.bin`` in managed
     # mode; ambient mode leaves it unset so _load_PATH() discovers npm's real global bins.
     bin_dir: Path | None = None
+    # Optional export directory for logical names that differ from the package's
+    # real executable name (for example ``yarn-berry`` -> ``yarn``). Keeping the
+    # alias outside node_modules/.bin lets callers expose only the logical name
+    # without also putting every package executable on their runtime PATH.
+    alias_bin_dir: Path | None = None
 
     @computed_field
     @property
@@ -73,14 +92,54 @@ class NpmProvider(BinProvider):
         return {
             "NODE_MODULES_DIR": node_modules_dir,
             "NODE_MODULE_DIR": node_modules_dir,
-            "NODE_PATH": ":" + node_modules_dir,
+            "NODE_PATH": node_modules_dir,
             "npm_config_prefix": str(self.install_root),
         }
+
+    def installer_version_handler(
+        self,
+        bin_name: BinName,
+        abspath: HostBinPath | None = None,
+        timeout: int | None = None,
+        **context,
+    ) -> "SemVer | str | None":
+        """Read npm's package metadata without starting its full JavaScript CLI."""
+        npm_candidate = abspath or bin_abspath(bin_name, PATH=self.PATH)
+        if npm_candidate is None:
+            return None
+
+        resolved_npm = Path(npm_candidate).resolve(strict=False)
+        for parent in (resolved_npm.parent, *resolved_npm.parents):
+            package_json = parent / "package.json"
+            if not package_json.is_file():
+                continue
+            try:
+                package = json.loads(package_json.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                continue
+            if package.get("name") == "npm" and SemVer.parse(package.get("version")):
+                return package["version"]
+        return None
 
     @property
     def cache_dir(self) -> Path:
         """Return npm's shared package cache dir used for install/update mutations."""
-        return Path(USER_CACHE_PATH)
+        if env_flag_is_true("ABXPKG_NO_CACHE"):
+            return abxpkg_ephemeral_cache_dir_default("npm")
+        return abxpkg_cache_dir_default("npm") or Path(USER_CACHE_PATH)
+
+    def _cache_dir(self, no_cache: bool = False) -> Path:
+        if no_cache:
+            return abxpkg_ephemeral_cache_dir_default("npm")
+        return self.cache_dir
+
+    def _cache_arg(self, no_cache: bool = False) -> str:
+        cache_dir = self._cache_dir(no_cache)
+        return (
+            "--no-cache"
+            if not self._ensure_writable_cache_dir(cache_dir)
+            else f"--cache={cache_dir}"
+        )
 
     def get_cache_info(
         self,
@@ -91,18 +150,7 @@ class NpmProvider(BinProvider):
         if cache_info is None or self.install_root is None:
             return cache_info
 
-        install_args = self.get_install_args(str(bin_name), quiet=True) or [
-            str(bin_name),
-        ]
-        main_package = next(
-            (arg for arg in install_args if arg and not arg.startswith("-")),
-            str(bin_name),
-        )
-        package = (
-            "@" + main_package[1:].split("@", 1)[0]
-            if main_package.startswith("@")
-            else main_package.split("@", 1)[0]
-        )
+        package = self.get_package_names(str(bin_name))[0]
         package_json = self.install_root / "node_modules" / package / "package.json"
         if package_json.exists():
             cache_info["fingerprint_paths"].append(package_json)
@@ -113,7 +161,10 @@ class NpmProvider(BinProvider):
             return False
 
         try:
-            npm_abspath = self.INSTALLER_BINARY(no_cache=no_cache).loaded_abspath
+            npm_abspath = self.INSTALLER_BINARY(
+                no_cache=no_cache,
+                install=True,
+            ).loaded_abspath
             assert npm_abspath
         except Exception:
             return False
@@ -162,12 +213,22 @@ class NpmProvider(BinProvider):
     ) -> InstallArgs:
         if str(bin_name) == "puppeteer":
             return ("puppeteer", "@puppeteer/browsers")
-        if str(bin_name) == "puppeteer-browsers":
+        if str(bin_name) in {"browsers", "puppeteer-browsers"}:
             return ("@puppeteer/browsers",)
-        return TypeAdapter(InstallArgs).validate_python(
+        return _INSTALL_ARGS_ADAPTER.validate_python(
             super().default_install_args_handler(bin_name, **context)
             or [str(bin_name)],
         )
+
+    def default_docs_url_handler(
+        self,
+        bin_name: BinName,
+        **context,
+    ) -> str | None:
+        package = self._docs_url_package_name(bin_name)
+        if not package:
+            return None
+        return f"https://www.npmjs.com/package/{package}"
 
     @computed_field
     @property
@@ -187,8 +248,16 @@ class NpmProvider(BinProvider):
         """Resolve npm's effective bin PATH from the current local/global npm prefixes."""
         PATH = self.PATH
 
+        installer_dir = (
+            self._INSTALLER_BINARY.loaded_abspath.parent
+            if self._INSTALLER_BINARY and self._INSTALLER_BINARY.loaded_abspath
+            else None
+        )
         if self.bin_dir:
-            return self._merge_PATH(self.bin_dir)
+            entries = [self.alias_bin_dir or self.bin_dir]
+            if installer_dir is not None:
+                entries.append(installer_dir)
+            return self._merge_PATH(*entries)
 
         try:
             installer_binary = self.INSTALLER_BINARY(no_cache=no_cache)
@@ -243,33 +312,23 @@ class NpmProvider(BinProvider):
         self.PATH = self._load_PATH(no_cache=no_cache)
         super().setup_PATH(no_cache=no_cache)
 
-    def INSTALLER_BINARY(self, no_cache: bool = False):
-        from . import DEFAULT_PROVIDER_NAMES, PROVIDER_CLASS_BY_NAME
+    def INSTALLER_BINARY(self, no_cache: bool = False, *, install: bool = False):
+        loaded = super().INSTALLER_BINARY(no_cache=no_cache, install=install)
 
-        loaded = super().INSTALLER_BINARY(no_cache=no_cache)
-        raw_provider_names = os.environ.get("ABXPKG_BINPROVIDERS")
-        selected_provider_names = (
-            [provider_name.strip() for provider_name in raw_provider_names.split(",")]
-            if raw_provider_names
-            else list(DEFAULT_PROVIDER_NAMES)
-        )
-        dependency_providers = [
-            EnvProvider(install_root=None, bin_dir=None)
-            if provider_name == "env"
-            else PROVIDER_CLASS_BY_NAME[provider_name]()
-            for provider_name in selected_provider_names
-            if provider_name
-            and provider_name in PROVIDER_CLASS_BY_NAME
-            and provider_name != self.name
-        ]
-        node_loaded = (
-            Binary(
-                name="node",
-                binproviders=dependency_providers,
-            ).load(no_cache=no_cache)
-            if dependency_providers
-            else None
-        )
+        # A NodeProvider-owned npm ships with its own runtime. Keep that
+        # runtime for the installed package's shebang, including when the
+        # package is reloaded through an EnvProvider projection.
+        installer_provider = loaded.loaded_binprovider
+        try:
+            if installer_provider is not None and installer_provider.name == "node":
+                node_loaded = installer_provider.load("node", no_cache=no_cache)
+            else:
+                node_loaded = Binary(
+                    name="node",
+                    binproviders=[EnvProvider(install_root=None, bin_dir=None)],
+                ).load(no_cache=no_cache)
+        except Exception:
+            node_loaded = None
         if (
             node_loaded
             and node_loaded.loaded_abspath
@@ -286,6 +345,7 @@ class NpmProvider(BinProvider):
                     if node_loaded.loaded_binprovider is not None
                     else self.name
                 ),
+                resolved_provider=node_loaded.loaded_binprovider,
                 cache_kind="dependency",
             )
         return loaded
@@ -308,7 +368,8 @@ class NpmProvider(BinProvider):
                 preserve_root=True,
             )
 
-        self._ensure_writable_cache_dir(self.cache_dir)
+        if not no_cache:
+            self._ensure_writable_cache_dir(self.cache_dir)
 
         if self.bin_dir:
             self.bin_dir.mkdir(parents=True, exist_ok=True)
@@ -322,11 +383,7 @@ class NpmProvider(BinProvider):
         min_release_age: float,
     ) -> list[str]:
         """Shared ``install``/``update`` CLI args (security flags + prefix)."""
-        resolved_cache_arg = cache_arg or (
-            "--no-cache"
-            if not self._ensure_writable_cache_dir(self.cache_dir)
-            else f"--cache={self.cache_dir}"
-        )
+        resolved_cache_arg = cache_arg or self._cache_arg()
         explicit_args = [
             "--force",
             "--no-audit",
@@ -364,9 +421,10 @@ class NpmProvider(BinProvider):
 
     def _linked_bin_path(self, bin_name: BinName | HostBinPath) -> Path | None:
         """Return the managed shim path for an npm-installed executable, if any."""
-        if self.bin_dir is None:
+        link_dir = self.alias_bin_dir or self.bin_dir
+        if link_dir is None:
             return None
-        return self.bin_dir / str(bin_name)
+        return link_dir / str(bin_name)
 
     def _refresh_bin_link(
         self,
@@ -377,10 +435,91 @@ class NpmProvider(BinProvider):
         link_path = self._linked_bin_path(bin_name)
         assert link_path is not None, "_refresh_bin_link requires bin_dir to be set"
         link_path.parent.mkdir(parents=True, exist_ok=True)
+        # Idempotent refresh: skip when shim already points at target.
+        # Rewriting on every load() bumps mtime and churns the inode,
+        # which invalidates fingerprint caches unnecessarily.
+        if link_path.is_symlink():
+            try:
+                if link_path.readlink() == Path(target):
+                    return _HOST_BIN_PATH_ADAPTER.validate_python(link_path)
+            except OSError:
+                pass
         if link_path.exists() or link_path.is_symlink():
             link_path.unlink(missing_ok=True)
         link_path.symlink_to(target)
-        return TypeAdapter(HostBinPath).validate_python(link_path)
+        return _HOST_BIN_PATH_ADAPTER.validate_python(link_path)
+
+    def default_search_handler(
+        self,
+        bin_name: BinName,
+        min_version: SemVer | None = None,
+        min_release_age: float | None = None,
+        timeout: int | None = None,
+        **context,
+    ) -> list:
+        """Search the npm registry and return installable npm package matches."""
+        from .binary import Binary
+
+        results: list = []
+        seen: set[str] = set()
+
+        def append_result(pkg: dict) -> None:
+            pkg_name = pkg.get("name", "")
+            if (
+                not pkg_name
+                or not (pkg_name[0].isalpha() or pkg_name[0] == "@")
+                or pkg_name in seen
+                or str(bin_name).lower() not in pkg_name.lower()
+            ):
+                return
+            version_str = pkg.get("version", "")
+            description = pkg.get("description", "") or pkg_name
+            seen.add(pkg_name)
+            results.append(
+                Binary(
+                    name=pkg_name,
+                    description=f"{version_str} - {description}".strip(" -"),
+                    binproviders=[self],
+                    overrides={self.name: {"install_args": [pkg_name]}},
+                ),
+            )
+
+        # Registry search uses HTTP; loading or installing through the CLI does not.
+        import urllib.parse
+        import urllib.request
+
+        registry_url = (
+            "https://registry.npmjs.org/-/v1/search?text="
+            + urllib.parse.quote(str(bin_name))
+            + "&size=25"
+        )
+        try:
+            with urllib.request.urlopen(
+                registry_url,
+                timeout=timeout or self.version_timeout,
+            ) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+        except (OSError, json.JSONDecodeError):
+            data = {}
+
+        for entry in data.get("objects", []):
+            append_result(entry.get("package", {}))
+
+        if str(bin_name) not in seen:
+            exact_url = (
+                "https://registry.npmjs.org/"
+                + urllib.parse.quote(str(bin_name), safe="")
+                + "/latest"
+            )
+            try:
+                with urllib.request.urlopen(
+                    exact_url,
+                    timeout=timeout or self.version_timeout,
+                ) as resp:
+                    append_result(json.loads(resp.read().decode("utf-8")))
+            except (OSError, json.JSONDecodeError):
+                pass
+        return results
 
     @remap_kwargs({"packages": "install_args"})
     def default_install_handler(
@@ -393,7 +532,10 @@ class NpmProvider(BinProvider):
         no_cache: bool = False,
         timeout: int | None = None,
     ) -> str:
-        npm_abspath = self.INSTALLER_BINARY(no_cache=no_cache).loaded_abspath
+        npm_abspath = self.INSTALLER_BINARY(
+            no_cache=no_cache,
+            install=True,
+        ).loaded_abspath
         assert npm_abspath
         assert postinstall_scripts is not None
         install_args = install_args or self.get_install_args(bin_name)
@@ -425,6 +567,7 @@ class NpmProvider(BinProvider):
 
         mutation_args = self._build_mutation_args(
             install_args,
+            cache_arg=self._cache_arg(no_cache),
             postinstall_scripts=postinstall_scripts,
             min_release_age=min_release_age,
         )
@@ -456,7 +599,10 @@ class NpmProvider(BinProvider):
         no_cache: bool = False,
         timeout: int | None = None,
     ) -> str:
-        npm_abspath = self.INSTALLER_BINARY(no_cache=no_cache).loaded_abspath
+        npm_abspath = self.INSTALLER_BINARY(
+            no_cache=no_cache,
+            install=True,
+        ).loaded_abspath
         assert npm_abspath
         assert postinstall_scripts is not None
         install_args = install_args or self.get_install_args(bin_name)
@@ -488,6 +634,7 @@ class NpmProvider(BinProvider):
 
         mutation_args = self._build_mutation_args(
             install_args,
+            cache_arg=self._cache_arg(no_cache),
             postinstall_scripts=postinstall_scripts,
             min_release_age=min_release_age,
         )
@@ -532,11 +679,7 @@ class NpmProvider(BinProvider):
         if self._install_args_have_option(install_args, "--ignore-scripts"):
             postinstall_scripts = False
 
-        cache_arg = (
-            "--no-cache"
-            if not self._ensure_writable_cache_dir(self.cache_dir)
-            else f"--cache={self.cache_dir}"
-        )
+        cache_arg = self._cache_arg(no_cache)
         explicit_args = [
             "--force",
             "--no-audit",
@@ -585,44 +728,82 @@ class NpmProvider(BinProvider):
         no_cache: bool = False,
         **context,
     ) -> HostBinPath | None:
-        # print(self.__class__.__name__, 'on_get_abspath', bin_name)
-
         # try searching for the bin_name in BinProvider.PATH first (fastest)
         try:
             abspath = super().default_abspath_handler(bin_name, **context)
             if abspath:
-                return TypeAdapter(HostBinPath).validate_python(abspath)
+                return _HOST_BIN_PATH_ADAPTER.validate_python(abspath)
         except Exception:
             pass
 
+        # Resolve alternate executable names from the package that was actually
+        # installed. This is both authoritative and available offline; a second
+        # registry request after a successful install makes entrypoint discovery
+        # needlessly flaky.
+        try:
+            package = self.get_package_names(str(bin_name))[0]
+            package_json = (
+                self.install_root / "node_modules" / package / "package.json"
+                if self.install_root
+                else None
+            )
+            package_info = (
+                json.loads(package_json.read_text(encoding="utf-8"))
+                if package_json and package_json.is_file()
+                else {}
+            )
+            package_bins = (
+                package_info.get("bin", {}) if isinstance(package_info, dict) else {}
+            )
+            if isinstance(package_bins, str):
+                package_bins = {package.rsplit("/", 1)[-1]: package_bins}
+
+            alt_bin_names = package_bins.keys()
+            for alt_bin_name in alt_bin_names:
+                abspath = bin_abspath(
+                    alt_bin_name,
+                    PATH=str(self.bin_dir) if self.bin_dir else self.PATH,
+                )
+                if abspath:
+                    direct_abspath = _HOST_BIN_PATH_ADAPTER.validate_python(abspath)
+                    if str(alt_bin_name) == str(bin_name) or self.bin_dir is None:
+                        return direct_abspath
+                    return self._refresh_bin_link(bin_name, direct_abspath)
+            if package_json and package_json.is_file():
+                return _HOST_BIN_PATH_ADAPTER.validate_python(package_json)
+        except Exception:
+            pass
+
+        # A managed prefix is authoritative: registry metadata cannot make a
+        # missing local package installed. Probing npm here also makes a lookup
+        # of an unrelated binary wait for Node startup and a network request.
+        if self.install_root is not None:
+            return None
+
+        # Global mode can expose an alternate executable on PATH without local
+        # prefix metadata. Preserve that discovery path only for ambient tools.
         try:
             npm_abspath = self.INSTALLER_BINARY(no_cache=no_cache).loaded_abspath
             assert npm_abspath
         except Exception:
             return None
 
-        # fallback to using npm show to get alternate binary names based on the package, then try to find those in BinProvider.PATH
         try:
-            install_args = self.get_install_args(str(bin_name)) or [str(bin_name)]
-            main_package = install_args[
-                0
-            ]  # assume first package in list is the main one
+            main_package = self.get_package_names(str(bin_name))[0]
             package_info = json.loads(
                 self.exec(
                     bin_name=npm_abspath,
-                    cmd=["show", "--json", main_package, "bin"],
+                    cmd=[
+                        "show",
+                        self._cache_arg(no_cache),
+                        "--json",
+                        main_package,
+                        "bin",
+                    ],
                     timeout=self.version_timeout,
                     quiet=True,
                 ).stdout.strip(),
             )
-            # { ...
-            #   "version": "2.2.3",
-            #   "bin": {
-            #     "mercury-parser": "cli.js",
-            #     "postlight-parser": "cli.js"
-            #   },
-            #   ...
-            # }
             alt_bin_names = (
                 package_info.get("bin", package_info)
                 if isinstance(package_info, dict)
@@ -634,12 +815,64 @@ class NpmProvider(BinProvider):
                     PATH=str(self.bin_dir) if self.bin_dir else self.PATH,
                 )
                 if abspath:
-                    direct_abspath = TypeAdapter(HostBinPath).validate_python(abspath)
+                    direct_abspath = _HOST_BIN_PATH_ADAPTER.validate_python(abspath)
                     if str(alt_bin_name) == str(bin_name) or self.bin_dir is None:
                         return direct_abspath
                     return self._refresh_bin_link(bin_name, direct_abspath)
         except Exception:
             pass
+        return None
+
+    @staticmethod
+    def package_bin(launcher: Path) -> tuple[Path, SemVer, Path] | None:
+        """Find the npm bin entry, version and declaring manifest without running npm."""
+        executable = launcher.resolve()
+        # npm usually symlinks the CLI. Nix wraps it with the packaged Node
+        # interpreter instead. Inspect the wrapper for metadata only, leaving
+        # the original interpreter and environment intact when executing it.
+        if executable.parent.name == "bin":
+            modules = executable.parent.parent / "lib" / "node_modules"
+            if modules.is_dir():
+                try:
+                    with executable.open("rb") as f:
+                        if f.read(2) != b"#!":
+                            return None
+                        lines = f.read(65536).decode().splitlines()
+                    for line in lines:
+                        if not line.startswith("exec "):
+                            continue
+                        argv = shlex.split(line)
+                        if (
+                            len(argv) == 4
+                            and Path(argv[1]).name == "node"
+                            and argv[3] == "$@"
+                        ):
+                            script = Path(argv[2]).resolve()
+                            if script.is_relative_to(modules) and script.is_file():
+                                executable = script
+                        break
+                except (OSError, ValueError):
+                    return None
+
+        # Env projections retain the executable, not its install arguments.
+        # Require a matching bin entry so an enclosing project's version
+        # cannot be mistaken for the installed tool's version.
+        for parent in executable.parents:
+            try:
+                info = json.loads((parent / "package.json").read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if not isinstance(info, dict) or not isinstance(info.get("version"), str):
+                continue
+            bins = info.get("bin", {})
+            entries = bins.values() if isinstance(bins, dict) else [bins]
+            if any(
+                isinstance(entry, str) and (parent / entry).resolve() == executable
+                for entry in entries
+            ):
+                version = SemVer.parse(info["version"])
+                if version:
+                    return executable, version, parent / "package.json"
         return None
 
     def default_version_handler(
@@ -661,6 +894,12 @@ class NpmProvider(BinProvider):
         except ValueError:
             pass
 
+        candidate = abspath or bin_abspath(bin_name, PATH=self.PATH)
+        if candidate is not None:
+            package = self.package_bin(Path(candidate))
+            if package is not None:
+                return package[1]
+
         try:
             npm_abspath = self.INSTALLER_BINARY(no_cache=no_cache).loaded_abspath
             assert npm_abspath
@@ -671,18 +910,7 @@ class NpmProvider(BinProvider):
 
         # fallback to using npm list to get the installed package version
         try:
-            install_args = self.get_install_args(str(bin_name), **context) or [
-                str(bin_name),
-            ]
-            main_package = install_args[
-                0
-            ]  # assume first package in list is the main one
-
-            # remove the package version if it exists "@postslight/parser@^1.2.3" -> "@postlight/parser"
-            if main_package[0] == "@":
-                package = "@" + main_package[1:].split("@", 1)[0]
-            else:
-                package = main_package.split("@", 1)[0]
+            package = self.get_package_names(str(bin_name))[0]
 
             # npm list --depth=0 --json --prefix=<prefix> "@postlight/parser"
             # (dont use 'npm info @postlight/parser version', it shows *any* available version, not installed version)
@@ -690,6 +918,7 @@ class NpmProvider(BinProvider):
                 bin_name=npm_abspath,
                 cmd=[
                     "list",
+                    self._cache_arg(no_cache),
                     f"--prefix={self.install_root}"
                     if self.install_root
                     else "--global",

@@ -3,14 +3,21 @@ __package__ = "abxpkg"
 import inspect
 import os
 import shutil
+import tempfile
 
 from pathlib import Path
 from typing import Any, Annotated
 from collections.abc import Callable
 
-from platformdirs import user_config_path
+from pydantic import (
+    TypeAdapter,
+    ConfigDict,
+    AfterValidator,
+    BeforeValidator,
+    ValidationError,
+)
 
-from pydantic import TypeAdapter, AfterValidator, BeforeValidator, ValidationError
+from .config import default_abxpkg_lib_dir, is_forbidden_convenience_lib_bin
 
 
 # Read once at import time. When set, providers that opt into
@@ -19,10 +26,14 @@ from pydantic import TypeAdapter, AfterValidator, BeforeValidator, ValidationErr
 # ``<lib>/npm``, ``<lib>/pip``, ``<lib>/gem``). Per-provider
 # ``ABXPKG_<NAME>_ROOT`` env vars override this for their own
 # provider; explicit constructor kwargs override both.
-DEFAULT_LIB_DIR: Path = user_config_path("abx") / "lib"
+DEFAULT_ABXPKG_LIB_DIR: Path = default_abxpkg_lib_dir()
 
 
-def abxpkg_install_root_default(provider_name: str) -> Path | None:
+def abxpkg_install_root_default(
+    provider_name: str,
+    *,
+    resolve_symlinks: bool = True,
+) -> Path | None:
     """Resolve a provider's default install root from env vars.
 
     Precedence (most specific wins):
@@ -36,13 +47,41 @@ def abxpkg_install_root_default(provider_name: str) -> Path | None:
     """
     specific = os.environ.get(f"ABXPKG_{provider_name.upper()}_ROOT", "").strip()
     if specific:
-        return Path(specific).expanduser().resolve()
+        root = Path(specific).expanduser()
+        return root.resolve() if resolve_symlinks else root.absolute()
     # Read from os.environ directly (not the cached module-level
     # ABXPKG_LIB_DIR) because the CLI sets it at runtime via --lib.
     lib_dir = os.environ.get("ABXPKG_LIB_DIR", "").strip()
     if lib_dir:
         return Path(lib_dir).expanduser().resolve() / provider_name
     return None
+
+
+def abxpkg_cache_dir_default(provider_name: str) -> Path | None:
+    """Resolve a provider cache dir from env vars."""
+    specific = os.environ.get(f"ABXPKG_{provider_name.upper()}_CACHE_DIR", "").strip()
+    if specific:
+        return Path(specific).expanduser().resolve()
+    lib_dir = os.environ.get("ABXPKG_LIB_DIR", "").strip()
+    if lib_dir:
+        return Path(lib_dir).expanduser().resolve() / "cache" / provider_name
+    return None
+
+
+def abxpkg_ephemeral_cache_home_default() -> Path:
+    """Resolve the stable cache root used for explicit no-cache operations."""
+    base = os.environ.get("ABXPKG_TMP_CACHE_DIR", "").strip()
+    if base:
+        return Path(base).expanduser().resolve()
+    return Path(tempfile.gettempdir()) / f"abxpkg-cache-{os.getuid()}"
+
+
+def abxpkg_ephemeral_cache_dir_default(provider_name: str) -> Path:
+    """Resolve a stable per-process cache dir outside ``ABXPKG_LIB_DIR``."""
+    specific = os.environ.get(f"ABXPKG_{provider_name.upper()}_CACHE_DIR", "").strip()
+    if specific:
+        return Path(specific).expanduser().resolve()
+    return abxpkg_ephemeral_cache_home_default() / provider_name
 
 
 def validate_binprovider_name(name: str) -> str:
@@ -82,9 +121,14 @@ def validate_PATH(PATH: str | list[str]) -> str:
 PATHStr = Annotated[str, BeforeValidator(validate_PATH)]
 
 
-def func_takes_args_or_kwargs(lambda_func: Callable[..., Any]) -> bool:
+def func_takes_args_or_kwargs(
+    lambda_func: Callable[..., Any],
+    *,
+    signature: inspect.Signature | None = None,
+) -> bool:
     """returns True if a lambda func takes args/kwargs of any kind, otherwise false if it's pure/argless"""
-    signature = inspect.signature(lambda_func)
+    if signature is None:
+        signature = inspect.signature(lambda_func)
     return any(
         parameter.kind
         in (
@@ -97,7 +141,6 @@ def func_takes_args_or_kwargs(lambda_func: Callable[..., Any]) -> bool:
     )
 
 
-# @validate_call
 def bin_name(bin_path_or_name: str | Path) -> str:
     """
     - wget -> wget
@@ -140,14 +183,12 @@ def bin_name(bin_path_or_name: str | Path) -> str:
     assert name.replace("@", "")[0].isalpha(), (
         "Binary names must start with a letter or @"
     )
-    # print('PARSING BIN NAME', bin_path_or_name, '->', name)
     return name
 
 
 BinName = Annotated[str, AfterValidator(bin_name)]
 
 
-# @validate_call
 def path_is_file(path: Path | str) -> Path:
     path = Path(path) if isinstance(path, str) else path
     assert os.path.isfile(path) and os.access(path, os.R_OK), (
@@ -159,15 +200,14 @@ def path_is_file(path: Path | str) -> Path:
 HostExistsPath = Annotated[Path, AfterValidator(path_is_file)]
 
 
-# @validate_call
-def path_is_executable(path: HostExistsPath) -> HostExistsPath:
+def path_is_executable(path: Path | str) -> Path:
+    path = Path(path) if isinstance(path, str) else path
     assert os.path.isfile(path) and os.access(path, os.X_OK), (
         f"Path is not executable (fix by running chmod +x {path})"
     )
     return path
 
 
-# @validate_call
 def path_is_script(path: HostExistsPath) -> HostExistsPath:
     SCRIPT_EXTENSIONS = (".py", ".js", ".sh")
     assert path.suffix.lower() in SCRIPT_EXTENSIONS, (
@@ -176,10 +216,9 @@ def path_is_script(path: HostExistsPath) -> HostExistsPath:
     return path
 
 
-HostExecutablePath = Annotated[HostExistsPath, AfterValidator(path_is_executable)]
+HostExecutablePath = Annotated[Path, AfterValidator(path_is_executable)]
 
 
-# @validate_call
 def path_is_abspath(path: Path) -> Path:
     path = path.expanduser().absolute()  # resolve ~/ -> /home/<username/ and ../../
     assert (
@@ -189,82 +228,104 @@ def path_is_abspath(path: Path) -> Path:
 
 
 HostAbsPath = Annotated[HostExistsPath, AfterValidator(path_is_abspath)]
+
+
+def path_is_binary(path: Path | str) -> Path:
+    path = Path(path) if isinstance(path, str) else path
+    assert os.path.isfile(path) and (
+        os.access(path, os.R_OK) or os.access(path, os.X_OK)
+    ), f"Path is not a readable binary artifact or executable: {path}"
+    return path
+
+
 HostBinPath = Annotated[
-    HostExistsPath,
+    Path,
+    AfterValidator(path_is_binary),
     AfterValidator(path_is_abspath),
-]  # removed: AfterValidator(path_is_executable)
-# not all bins need to be executable to be bins, some are scripts
+]
+# Package providers may expose readable artifacts (for example a Python module
+# or extension manifest) as their loaded path. Host command discovery still
+# uses executable-only lookup, and execute-only system commands are valid even
+# when their contents cannot be read for hashing.
 
 
-# @validate_call
 def bin_abspath(
     bin_path_or_name: str | BinName | Path,
     PATH: PATHStr | None = None,
 ) -> HostBinPath | None:
     assert bin_path_or_name
-    if PATH is None:
-        PATH = os.environ.get("PATH", "/bin")
-    if PATH:
-        PATH = str(PATH)
-    else:
-        return None
-
-    if str(bin_path_or_name).startswith("/"):
-        # already a path, get its absolute form
+    # An explicit executable is independent of PATH, including a caller's
+    # deliberately empty search path. Keep the launcher symlink intact.
+    if str(bin_path_or_name).startswith(("/", "./", "../", "~/")):
         abspath = Path(bin_path_or_name).expanduser().absolute()
     else:
+        if PATH is None:
+            PATH = os.environ.get("PATH", "/bin")
+        PATH = os.pathsep.join(
+            entry
+            for entry in str(PATH).split(os.pathsep)
+            if not is_forbidden_convenience_lib_bin(entry)
+        )
+        if not PATH:
+            return None
         # not a path yet, get path using shutil.which
         binpath = shutil.which(bin_path_or_name, mode=os.X_OK, path=PATH)
-        # print(bin_path_or_name, PATH.split(':'), binpath, 'GOPINGNGN')
         if not binpath:
             # some bins dont show up with shutil.which (e.g. django-admin.py)
-            for path in PATH.split(":"):
+            for path in PATH.split(os.pathsep):
+                if is_forbidden_convenience_lib_bin(path):
+                    continue
                 bin_dir = Path(path)
-                # print('BIN_DIR', bin_dir, bin_dir.is_dir())
                 if not (os.path.isdir(bin_dir) and os.access(bin_dir, os.R_OK)):
-                    # raise Exception(f'Found invalid dir in $PATH: {bin_dir}')
                     continue
                 bin_file = bin_dir / bin_path_or_name
-                # print(bin_file, path, bin_file.exists(), bin_file.is_file(), bin_file.is_symlink())
                 if os.path.isfile(bin_file) and os.access(bin_file, os.R_OK):
                     return bin_file
 
             return None
-        # print(binpath, PATH)
-        if str(Path(binpath).parent) not in PATH:
-            # print('WARNING, found bin but not in PATH', binpath, PATH)
+        if (
+            is_forbidden_convenience_lib_bin(Path(binpath).parent)
+            or str(Path(binpath).parent) not in PATH
+        ):
             # found bin but it was outside our search $PATH
             return None
         abspath = Path(binpath).expanduser().absolute()
 
     try:
-        return TypeAdapter(HostBinPath).validate_python(abspath)
+        return _HOST_BIN_PATH_ADAPTER.validate_python(abspath)
     except ValidationError:
         return None
 
 
-# @validate_call
 def bin_abspaths(
     bin_path_or_name: BinName | Path,
     PATH: PATHStr | None = None,
 ) -> list[HostBinPath]:
     assert bin_path_or_name
 
-    PATH = PATH or os.environ.get("PATH", "/bin")
     abspaths = []
-
-    if str(bin_path_or_name).startswith("/"):
-        # already a path, get its absolute form
+    if str(bin_path_or_name).startswith(("/", "./", "../", "~/")):
         abspaths.append(Path(bin_path_or_name).expanduser().absolute())
     else:
-        # not a path yet, get path using shutil.which
-        for path in PATH.split(":"):
-            binpath = shutil.which(bin_path_or_name, mode=os.X_OK, path=path)
-            if binpath and str(Path(binpath).parent) in PATH:
-                abspaths.append(binpath)
+        if PATH is None:
+            PATH = os.environ.get("PATH", "/bin")
+        PATH = os.pathsep.join(
+            entry
+            for entry in str(PATH).split(os.pathsep)
+            if not is_forbidden_convenience_lib_bin(entry)
+        )
+        if not PATH:
+            return []
+        # Return every executable match in PATH order. Calling shutil.which()
+        # once per directory repeats its PATH parsing and candidate setup for
+        # every provider cache validation.
+        for path in PATH.split(os.pathsep):
+            binpath = os.path.abspath(os.path.join(path, str(bin_path_or_name)))
+            if os.path.isfile(binpath) and os.access(binpath, os.X_OK):
+                abspaths.append(Path(binpath))
 
     try:
-        return TypeAdapter(list[HostBinPath]).validate_python(abspaths)
+        return _HOST_BIN_PATHS_ADAPTER.validate_python(abspaths)
     except ValidationError:
         return []
 
@@ -328,3 +389,20 @@ InstallArgs = Annotated[
 ]
 
 SelfMethodName = Annotated[str, AfterValidator(is_name_of_method_on_self)]
+
+
+# Reuse compiled schemas, not validation results: filesystem validators must run
+# on every lookup, including after a previously valid file has changed. Defer
+# compilation until first use so importing a type does not build unused schemas.
+_HOST_BIN_PATH_ADAPTER = TypeAdapter(HostBinPath, config=ConfigDict(defer_build=True))
+_HOST_BIN_PATHS_ADAPTER = TypeAdapter(
+    list[HostBinPath],
+    config=ConfigDict(defer_build=True),
+)
+_BIN_DIR_PATH_ADAPTER = TypeAdapter(BinDirPath, config=ConfigDict(defer_build=True))
+_PATH_STR_ADAPTER = TypeAdapter(PATHStr, config=ConfigDict(defer_build=True))
+_SHA256_ADAPTER = TypeAdapter(Sha256, config=ConfigDict(defer_build=True))
+_MTIME_NS_ADAPTER = TypeAdapter(MTimeNs, config=ConfigDict(defer_build=True))
+_EUID_ADAPTER = TypeAdapter(EUID, config=ConfigDict(defer_build=True))
+_INSTALL_ARGS_ADAPTER = TypeAdapter(InstallArgs, config=ConfigDict(defer_build=True))
+_BIN_NAME_ADAPTER = TypeAdapter(BinName, config=ConfigDict(defer_build=True))

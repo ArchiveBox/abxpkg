@@ -5,21 +5,22 @@ __package__ = "abxpkg"
 import os
 import sys
 import site
-import re
 import sysconfig
-from platformdirs import user_cache_path
+from .config import user_cache_path
 
 from pathlib import Path
-from typing import Self
-from pydantic import Field, model_validator, TypeAdapter, computed_field
+from typing import ClassVar, Self
+from pydantic import Field, model_validator, computed_field
 
 from .binary import Binary
+from .base_types import _HOST_BIN_PATH_ADAPTER
 from .base_types import (
     BinProviderName,
     PATHStr,
     BinName,
     InstallArgs,
     HostBinPath,
+    abxpkg_cache_dir_default,
     abxpkg_install_root_default,
     bin_abspath,
     bin_abspaths,
@@ -50,6 +51,7 @@ class PipProvider(BinProvider):
     name: BinProviderName = "pip"
     _log_emoji = "🐍"
     INSTALLER_BIN: BinName = "pip"
+    INSTALLER_BINPROVIDERS: ClassVar[tuple[BinProviderName, ...] | None] = ("env",)
 
     PATH: PATHStr = ""  # Starts empty; setup_PATH() lazily uses install_root/venv/bin in venv mode, or discovers ambient Python script dirs in global mode.
     postinstall_scripts: bool | None = Field(
@@ -79,7 +81,10 @@ class PipProvider(BinProvider):
         if not self.install_root:
             return {}
         venv_root = self.install_root / "venv"
-        env: dict[str, str] = {"VIRTUAL_ENV": str(venv_root)}
+        env: dict[str, str] = {
+            "VIRTUAL_ENV": str(venv_root),
+            "PYTHONDONTWRITEBYTECODE": "1",
+        }
         # Add site-packages to PYTHONPATH so scripts can import installed pkgs
         for sp in sorted(
             (venv_root / "lib").glob("python*/site-packages"),
@@ -94,7 +99,7 @@ class PipProvider(BinProvider):
         if self.install_root:
             return True
         try:
-            installer = self.INSTALLER_BINARY(no_cache=no_cache)
+            installer = self.INSTALLER_BINARY(no_cache=no_cache, install=True)
         except Exception:
             return False
         version = installer.loaded_version
@@ -136,7 +141,7 @@ class PipProvider(BinProvider):
     @property
     def cache_dir(self) -> Path:
         """Return pip's shared download/build cache dir."""
-        return Path(USER_CACHE_PATH)
+        return abxpkg_cache_dir_default("pip") or Path(USER_CACHE_PATH)
 
     def setup_PATH(self, no_cache: bool = False) -> None:
         """Populate PATH on first use from install_root/venv/bin in venv mode, or from discovered ambient Python script dirs in global mode."""
@@ -168,7 +173,7 @@ class PipProvider(BinProvider):
             self.PATH = self._merge_PATH(*sorted(pip_bin_dirs), PATH=PATH)
         super().setup_PATH(no_cache=no_cache)
 
-    def INSTALLER_BINARY(self, no_cache: bool = False):
+    def INSTALLER_BINARY(self, no_cache: bool = False, *, install: bool = False):
         if self.install_root:
             venv_pip = self.install_root / "venv" / "bin" / "pip"
             if venv_pip.is_file() and os.access(venv_pip, os.X_OK):
@@ -205,6 +210,7 @@ class PipProvider(BinProvider):
                                 if loaded.loaded_binprovider is not None
                                 else self.name
                             ),
+                            resolved_provider=loaded.loaded_binprovider,
                             cache_kind="dependency",
                         )
                     python_loaded = EnvProvider(
@@ -231,11 +237,12 @@ class PipProvider(BinProvider):
                                 if python_loaded.loaded_binprovider is not None
                                 else self.name
                             ),
+                            resolved_provider=python_loaded.loaded_binprovider,
                             cache_kind="dependency",
                         )
                     self._INSTALLER_BINARY = loaded
                     return self._INSTALLER_BINARY
-        loaded = super().INSTALLER_BINARY(no_cache=no_cache)
+        loaded = super().INSTALLER_BINARY(no_cache=no_cache, install=install)
         from . import DEFAULT_PROVIDER_NAMES, PROVIDER_CLASS_BY_NAME
 
         raw_provider_names = os.environ.get("ABXPKG_BINPROVIDERS")
@@ -244,7 +251,7 @@ class PipProvider(BinProvider):
             if raw_provider_names
             else list(DEFAULT_PROVIDER_NAMES)
         )
-        dependency_providers = [
+        dependency_providers: list[BinProvider] = [
             EnvProvider(install_root=None, bin_dir=None)
             if provider_name == "env"
             else PROVIDER_CLASS_BY_NAME[provider_name]()
@@ -277,6 +284,7 @@ class PipProvider(BinProvider):
                     if python_loaded.loaded_binprovider is not None
                     else self.name
                 ),
+                resolved_provider=python_loaded.loaded_binprovider,
                 cache_kind="dependency",
             )
         return loaded
@@ -292,18 +300,45 @@ class PipProvider(BinProvider):
     ) -> None:
         """create pip venv dir if needed"""
         if self.euid is None:
-            self.euid = self.detect_euid(
-                owner_paths=(self.install_root,),
-                preserve_root=True,
-            )
+            self.euid = self.detect_euid(owner_paths=(self.install_root,))
         self._ensure_writable_cache_dir(self.cache_dir)
 
         if self.install_root:
             self._setup_venv(self.install_root / "venv", no_cache=no_cache)
 
+    def detect_euid(
+        self,
+        owner_paths=(),
+        preserve_root: bool = False,
+    ) -> int:
+        if self.install_root is not None:
+            sudo_uid = self._sudo_managed_install_euid()
+            if sudo_uid is not None:
+                return sudo_uid
+        return super().detect_euid(
+            owner_paths=owner_paths,
+            preserve_root=preserve_root,
+        )
+
+    def _sudo_managed_install_euid(self) -> int | None:
+        """Return SUDO_UID for root-invoked managed installs, when usable."""
+        if self.install_root is None or os.geteuid() != 0:
+            return None
+        sudo_uid = os.environ.get("SUDO_UID")
+        if not sudo_uid:
+            return None
+        try:
+            uid = int(sudo_uid)
+        except ValueError:
+            return None
+        if uid > 0 and self.uid_has_passwd_entry(uid):
+            return uid
+        return None
+
     def _setup_venv(self, pip_venv: Path, *, no_cache: bool = False) -> None:
         """Create the managed virtualenv and bootstrap pip/setuptools into it."""
         pip_venv.parent.mkdir(parents=True, exist_ok=True)
+        self._ensure_managed_root_access()
 
         # create new venv in pip_venv if it doesn't exist
         venv_pip_path = pip_venv / "bin" / "python"
@@ -324,6 +359,7 @@ class PipProvider(BinProvider):
             with_pip=True,
             upgrade_deps=True,
         )
+        self._ensure_managed_root_access()
         assert os.path.isfile(venv_pip_path) and os.access(
             venv_pip_path,
             os.X_OK,
@@ -332,7 +368,10 @@ class PipProvider(BinProvider):
         # Bootstrap pip + setuptools into the newly created venv. We skip
         # security flags here because the venv was just created by Python's
         # own ``venv`` module and we're upgrading its baseline tooling.
-        pip_abspath = self.INSTALLER_BINARY(no_cache=no_cache).loaded_abspath
+        pip_abspath = self.INSTALLER_BINARY(
+            no_cache=no_cache,
+            install=True,
+        ).loaded_abspath
         assert pip_abspath
         cache_arg = (
             "--no-cache-dir"
@@ -355,6 +394,51 @@ class PipProvider(BinProvider):
         )
         if proc.returncode != 0:
             self._raise_proc_error("install", ["pip", "setuptools"], proc)
+        self._ensure_managed_root_access()
+
+    def _ensure_managed_root_access(self) -> None:
+        """Keep pip-created managed venv/cache roots owned by this provider's runtime UID."""
+        if self.install_root is None or (os.geteuid() != 0 and os.getuid() != 0):
+            return
+
+        uid = self.EUID
+        try:
+            gid = self.get_pw_record(uid).pw_gid
+        except KeyError:
+            gid = os.getegid()
+
+        roots = [
+            self.install_root.parent.parent,
+            self.install_root.parent,
+            self.install_root,
+            self.cache_dir.parent,
+            self.cache_dir,
+        ]
+        for root in roots:
+            if not root.exists():
+                continue
+            try:
+                os.chown(root, uid, gid)
+            except (PermissionError, OSError):
+                pass
+
+        if not self.install_root.exists():
+            return
+
+        for current_root, dir_names, file_names in os.walk(self.install_root):
+            current_path = Path(current_root)
+            for path in [
+                current_path,
+                *[current_path / name for name in dir_names],
+                *[current_path / name for name in file_names],
+            ]:
+                try:
+                    if path.is_symlink():
+                        os.lchown(path, uid, gid)
+                    else:
+                        os.chown(path, uid, gid)
+                except (NotImplementedError, PermissionError, OSError):
+                    pass
 
     def _security_flags(
         self,
@@ -406,6 +490,51 @@ class PipProvider(BinProvider):
         flags.append(f"--uploaded-prior-to={cutoff}")
         return flags
 
+    def default_search_handler(
+        self,
+        bin_name: BinName,
+        min_version: SemVer | None = None,
+        min_release_age: float | None = None,
+        timeout: int | None = None,
+        **context,
+    ) -> list:
+        """Resolve the latest published version for an exact PyPI package name.
+
+        ``pip search`` was deprecated, so we use ``pip index versions <name>``
+        which performs an exact-name lookup against the configured index. No
+        substring/prefix matching: PyPI itself doesn't expose one without
+        scraping.
+        """
+        from .binary import Binary
+
+        # Search only uses an existing pip. Bootstrap belongs to setup.
+        installer = self.INSTALLER_BINARY(no_cache=bool(context.get("no_cache", False)))
+        assert installer and installer.loaded_abspath
+        proc = self.exec(
+            bin_name=installer.loaded_abspath,
+            cmd=["index", "versions", str(bin_name)],
+            quiet=True,
+            timeout=timeout,
+        )
+        if proc.returncode != 0:
+            return []
+        # Output:
+        #   <name> (<latest>)
+        #   Available versions: <v1>, <v2>, ...
+        first_line = proc.stdout.strip().splitlines()[0] if proc.stdout.strip() else ""
+        if "(" not in first_line or ")" not in first_line:
+            return []
+        pkg_name = first_line.split("(", 1)[0].strip()
+        version_str = first_line.split("(", 1)[1].rsplit(")", 1)[0].strip()
+        return [
+            Binary(
+                name=pkg_name,
+                description=f"{version_str} - PyPI package",
+                binproviders=[self],
+                overrides={self.name: {"install_args": [pkg_name]}},
+            ),
+        ]
+
     @remap_kwargs({"packages": "install_args"})
     def default_install_handler(
         self,
@@ -417,7 +546,10 @@ class PipProvider(BinProvider):
         no_cache: bool = False,
         timeout: int | None = None,
     ) -> str:
-        pip_abspath = self.INSTALLER_BINARY(no_cache=no_cache).loaded_abspath
+        pip_abspath = self.INSTALLER_BINARY(
+            no_cache=no_cache,
+            install=True,
+        ).loaded_abspath
         assert pip_abspath
         install_args = install_args or self.get_install_args(bin_name)
         if min_version:
@@ -473,7 +605,10 @@ class PipProvider(BinProvider):
         no_cache: bool = False,
         timeout: int | None = None,
     ) -> str:
-        pip_abspath = self.INSTALLER_BINARY(no_cache=no_cache).loaded_abspath
+        pip_abspath = self.INSTALLER_BINARY(
+            no_cache=no_cache,
+            install=True,
+        ).loaded_abspath
         assert pip_abspath
         install_args = install_args or self.get_install_args(bin_name)
         if min_version:
@@ -555,14 +690,32 @@ class PipProvider(BinProvider):
         no_cache: bool = False,
         **context,
     ) -> HostBinPath | None:
+        # Load an existing managed pip without bootstrapping or falling back to
+        # the ambient interpreter's pip when our venv already exists.
+        if str(bin_name) == self.INSTALLER_BIN and self.install_root is not None:
+            managed_pip = self.install_root / "venv" / "bin" / "pip"
+            if managed_pip.is_file() and os.access(managed_pip, os.X_OK):
+                return _HOST_BIN_PATH_ADAPTER.validate_python(str(managed_pip))
 
         # try searching for the bin_name in BinProvider.PATH first (fastest)
         try:
-            abspath = super().default_abspath_handler(bin_name, **context)
+            abspath = super().default_abspath_handler(
+                bin_name,
+                no_cache=no_cache,
+                **context,
+            )
             if abspath:
-                return TypeAdapter(HostBinPath).validate_python(abspath)
+                return _HOST_BIN_PATH_ADAPTER.validate_python(abspath)
         except ValueError:
             pass
+
+        # A missing managed pip cannot inspect this venv. Resolving its host
+        # fallback first only probes an unrelated interpreter before returning
+        # None below; it cannot establish that this package is installed here.
+        if self.install_root is not None:
+            managed_pip = self.install_root / "venv" / "bin" / "pip"
+            if not (managed_pip.is_file() and os.access(managed_pip, os.X_OK)):
+                return None
 
         try:
             installer_binary = self.INSTALLER_BINARY(no_cache=no_cache)
@@ -577,10 +730,11 @@ class PipProvider(BinProvider):
                 return None
 
         # fallback to using pip show to get the site-packages bin path
+        package_name = self.get_package_names(str(bin_name))[0]
         output_lines = (
             self.exec(
                 bin_name=pip_abspath,
-                cmd=["show", "--no-input", str(bin_name)],
+                cmd=["show", "--no-input", package_name],
                 quiet=False,
                 timeout=self.version_timeout,
             )
@@ -600,30 +754,18 @@ class PipProvider(BinProvider):
         PATH = str(Path(location).parent.parent.parent / "bin")
         abspath = bin_abspath(str(bin_name), PATH=PATH)
         if abspath:
-            return TypeAdapter(HostBinPath).validate_python(abspath)
-        else:
-            return None
+            return _HOST_BIN_PATH_ADAPTER.validate_python(abspath)
 
-    @staticmethod
-    def _package_name_from_install_arg(install_arg: str) -> str | None:
-        """Extract a bare Python package name from a pip install arg when possible."""
-        if not install_arg or install_arg.startswith("-"):
-            return None
-        if "://" in install_arg:
-            return None
-        if install_arg.startswith((".", "/", "~")):
-            return None
-        package_name = re.split(r"[<>=!~;]", install_arg, maxsplit=1)[0]
-        package_name = package_name.split("[", 1)[0].strip()
-        return package_name or None
+        location_path = Path(location)
+        for library_name in self.get_library_names(str(bin_name)):
+            normalized_name = library_name.replace("-", "_").replace(".", "_")
+            for candidate in (
+                location_path / normalized_name / "__init__.py",
+                location_path / f"{normalized_name}.py",
+            ):
+                if candidate.exists():
+                    return _HOST_BIN_PATH_ADAPTER.validate_python(candidate)
 
-    def _package_name_for_bin(self, bin_name: BinName) -> str | None:
-        """Pick the owning Python package name used to resolve version/metadata lookups."""
-        install_args = self.get_install_args(bin_name, quiet=True)
-        for install_arg in install_args:
-            package_name = self._package_name_from_install_arg(install_arg)
-            if package_name:
-                return package_name
         return None
 
     def get_cache_info(
@@ -635,9 +777,7 @@ class PipProvider(BinProvider):
         if cache_info is None or self.install_root is None:
             return cache_info
 
-        package_name = self._package_name_for_bin(bin_name)
-        if not package_name:
-            return cache_info
+        package_name = self.get_package_names(bin_name)[0]
 
         normalized_name = package_name.lower().replace("-", "_")
         metadata_files = sorted(
@@ -653,6 +793,16 @@ class PipProvider(BinProvider):
             cache_info["fingerprint_paths"].append(metadata_files[0])
         return cache_info
 
+    def default_docs_url_handler(
+        self,
+        bin_name: BinName,
+        **context,
+    ) -> str | None:
+        package = self.get_package_names(bin_name)[0]
+        if not package:
+            return None
+        return f"https://pypi.org/project/{package}"
+
     def default_version_handler(
         self,
         bin_name: BinName,
@@ -661,16 +811,17 @@ class PipProvider(BinProvider):
         no_cache: bool = False,
         **context,
     ) -> SemVer | None:
-        try:
-            version = self._version_from_exec(
-                bin_name,
-                abspath=abspath,
-                timeout=timeout,
-            )
-            if version:
-                return version
-        except ValueError:
-            pass
+        if not abspath or os.access(abspath, os.X_OK):
+            try:
+                version = self._version_from_exec(
+                    bin_name,
+                    abspath=abspath,
+                    timeout=timeout,
+                )
+                if version:
+                    return version
+            except (OSError, ValueError):
+                pass
 
         try:
             pip_abspath = self.INSTALLER_BINARY(no_cache=no_cache).loaded_abspath
@@ -679,7 +830,7 @@ class PipProvider(BinProvider):
             return None
 
         # fallback to using pip show to get the version (slower)
-        package_name = self._package_name_for_bin(bin_name) or str(bin_name)
+        package_name = self.get_package_names(bin_name)[0]
         output_lines = (
             self.exec(
                 bin_name=pip_abspath,

@@ -1,4 +1,7 @@
 import logging
+import json
+import os
+import subprocess
 import tempfile
 from pathlib import Path
 
@@ -6,7 +9,6 @@ import pytest
 
 from abxpkg import (
     Binary,
-    BashProvider,
     BrewProvider,
     EnvProvider,
     NpmProvider,
@@ -17,18 +19,39 @@ from abxpkg.exceptions import BinaryInstallError, BinaryLoadError
 
 
 class TestSecurityControls:
-    def test_env_defaults_only_apply_to_supported_providers(self, monkeypatch):
-        monkeypatch.setenv("ABXPKG_MIN_RELEASE_AGE", "13")
-        monkeypatch.setenv("ABXPKG_POSTINSTALL_SCRIPTS", "true")
-
-        assert PipProvider().min_release_age == 13
-        assert PipProvider().postinstall_scripts is True
-        assert NpmProvider().min_release_age == 13
-        assert NpmProvider().postinstall_scripts is True
-        assert EnvProvider().min_release_age is None
-        assert EnvProvider().postinstall_scripts is None
-        assert BashProvider().min_release_age is None
-        assert BashProvider().postinstall_scripts is None
+    def test_env_defaults_only_apply_to_supported_providers(self, test_machine):
+        uv = test_machine.require_tool("uv")
+        env = {
+            **os.environ,
+            "ABXPKG_MIN_RELEASE_AGE": "13",
+            "ABXPKG_POSTINSTALL_SCRIPTS": "true",
+        }
+        proc = subprocess.run(
+            [
+                uv,
+                "run",
+                "python",
+                "-c",
+                (
+                    "import json; from abxpkg import BashProvider, EnvProvider, "
+                    "NpmProvider, PipProvider; print(json.dumps(["
+                    "[PipProvider().min_release_age, PipProvider().postinstall_scripts],"
+                    "[NpmProvider().min_release_age, NpmProvider().postinstall_scripts],"
+                    "[EnvProvider().min_release_age, EnvProvider().postinstall_scripts],"
+                    "[BashProvider().min_release_age, BashProvider().postinstall_scripts]]))"
+                ),
+            ],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        assert json.loads(proc.stdout) == [
+            [13, True],
+            [13, True],
+            [None, None],
+            [None, None],
+        ]
 
     def test_env_provider_defaults_do_not_fail_closed(self, test_machine):
         installed = EnvProvider().install("python")
@@ -62,11 +85,11 @@ class TestSecurityControls:
         binary = Binary(
             name="python",
             binproviders=[
-                EnvProvider(postinstall_scripts=True, min_release_age=0),
+                EnvProvider(postinstall_scripts=True, min_release_age=3),
             ],
             min_version=SemVer("999.0.0"),
             postinstall_scripts=True,
-            min_release_age=0,
+            min_release_age=3,
         )
 
         with pytest.raises(BinaryLoadError):
@@ -86,7 +109,7 @@ class TestSecurityControls:
                 name="saws",
                 binproviders=[provider],
                 postinstall_scripts=True,
-                min_release_age=0,
+                min_release_age=3,
             )
             installed = binary.install()
             test_machine.assert_shallow_binary_loaded(
@@ -107,7 +130,7 @@ class TestSecurityControls:
                 name="optipng",
                 binproviders=[provider],
                 postinstall_scripts=True,
-                min_release_age=0,
+                min_release_age=3,
             )
             installed = binary.install()
             assert installed is not None
@@ -124,10 +147,14 @@ class TestSecurityControls:
                     ),
                 ],
                 postinstall_scripts=False,
-                min_release_age=0,
+                min_release_age=3,
             ).install()
 
-    def test_nullable_provider_security_fields_resolve_before_handlers_run(self):
+    def test_nullable_provider_security_fields_resolve_before_handlers_run(
+        self,
+        test_machine,
+    ):
+        test_machine.require_tool("brew")
         with tempfile.TemporaryDirectory() as tmpdir:
             assert (
                 PipProvider(

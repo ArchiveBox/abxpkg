@@ -12,7 +12,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from typing import Any
+from typing import Any, ClassVar
 
 from .binary import Binary
 from .base_types import BinProviderName, PATHStr, BinName, InstallArgs
@@ -21,7 +21,7 @@ from .binprovider import (
     BinProvider,
     EnvProvider,
     OPERATING_SYSTEM,
-    DEFAULT_PATH,
+    DEFAULT_ENV_PATH,
     remap_kwargs,
 )
 from .logging import (
@@ -30,10 +30,30 @@ from .logging import (
     get_logger,
     log_subprocess_output,
 )
+from .config import merge_exec_path
 
 logger = get_logger(__name__)
 
 SYSTEM_TEMP_DIR = tempfile.gettempdir()
+
+
+def _resolve_pyinfra_brew_abspath() -> Path:
+    """Resolve brew once and return the launcher behind EnvProvider's projection."""
+    env_provider = EnvProvider()
+    brew = env_provider.load("brew", no_cache=True)
+    if not brew or not brew.loaded_abspath:
+        raise RuntimeError(
+            "Pyinfra Homebrew operations require brew to resolve through EnvProvider",
+        )
+    resolved_brew_abspath = env_provider._exec_bin_abspath(Path(brew.loaded_abspath))
+    if not resolved_brew_abspath.is_file() or not os.access(
+        resolved_brew_abspath,
+        os.X_OK,
+    ):
+        raise RuntimeError(
+            f"Pyinfra resolved an unusable Homebrew launcher: {resolved_brew_abspath}",
+        )
+    return resolved_brew_abspath
 
 
 def pyinfra_package_install(
@@ -59,15 +79,23 @@ def pyinfra_package_install(
         # TODO: non-stock pyinfra modules from other libraries?
         assert installer_module.startswith("operations.")
 
+    resolved_brew_abspath: Path | None = None
+    if installer_module == "operations.brew.packages":
+        # Pyinfra shells out to the literal command `brew`. Invoking the stable
+        # LIB_DIR/env/bin projection directly changes Homebrew's argv[0]-based
+        # prefix detection to LIB_DIR/env. Resolve it through EnvProvider once,
+        # then peel only that provider-owned projection so Pyinfra finds the
+        # original host/managed Homebrew launcher first on PATH.
+        resolved_brew_abspath = _resolve_pyinfra_brew_abspath()
+
     # Homebrew refuses to run as root, so when we're invoked as root we have
     # to drop privileges to the user that owns ``brew``. Previously this was
     # only wired up for the macOS auto-detect branch, which left live Linux
     # (``linuxbrew``) installs broken whenever the caller happened to be root.
     if installer_module == "operations.brew.packages" and os.geteuid() == 0:
         try:
-            brew_abspath = shutil.which("brew")
-            if brew_abspath:
-                brew_owner_uid = Path(brew_abspath).resolve().stat().st_uid
+            if resolved_brew_abspath is not None:
+                brew_owner_uid = resolved_brew_abspath.resolve().stat().st_uid
                 if brew_owner_uid != 0:
                     _sudo_user = pwd.getpwuid(brew_owner_uid).pw_name
         except Exception:
@@ -139,13 +167,21 @@ def pyinfra_package_install(
         cmd = [pyinfra_abspath, "--yes", "@local", str(deploy_path)]
         env = os.environ.copy()
         env["TMPDIR"] = SYSTEM_TEMP_DIR
+        if resolved_brew_abspath is not None:
+            env["PATH"] = merge_exec_path(
+                str(resolved_brew_abspath.parent),
+                base_path=env.get("PATH", ""),
+            )
         proc = None
         sudo_failure_output = None
         if (
             OPERATING_SYSTEM != "darwin"
             and installer_module != "operations.brew.packages"
         ):
-            sudo_bin = shutil.which("sudo", path=os.environ.get("PATH", DEFAULT_PATH))
+            sudo = EnvProvider().load("sudo", no_cache=True)
+            sudo_bin = (
+                str(sudo.loaded_abspath) if sudo and sudo.loaded_abspath else None
+            )
             if os.geteuid() != 0 and sudo_bin:
                 sudo_proc = subprocess.run(
                     [sudo_bin, "-n", "--", *cmd],
@@ -227,22 +263,24 @@ class PyinfraProvider(BinProvider):
     name: BinProviderName = "pyinfra"
     _log_emoji = "🛠️"
     INSTALLER_BIN: BinName = "pyinfra"
-    PATH: PATHStr = os.environ.get(
-        "PATH",
-        DEFAULT_PATH,
-    )  # Always ambient system PATH. Pyinfra has no bin_dir field of its own and never mutates PATH in setup().
+    INSTALLER_BINPROVIDERS: ClassVar[tuple[BinProviderName, ...] | None] = (
+        "env",
+        "pip",
+        "uv",
+    )
+    PATH: PATHStr = DEFAULT_ENV_PATH  # Always ambient system PATH plus standard package manager bin dirs. Pyinfra has no bin_dir field of its own and never mutates PATH in setup().
 
-    def INSTALLER_BINARY(self, no_cache: bool = False):
+    def INSTALLER_BINARY(self, no_cache: bool = False, *, install: bool = False):
         from . import DEFAULT_PROVIDER_NAMES, PROVIDER_CLASS_BY_NAME
 
-        loaded = super().INSTALLER_BINARY(no_cache=no_cache)
+        loaded = super().INSTALLER_BINARY(no_cache=no_cache, install=install)
         raw_provider_names = os.environ.get("ABXPKG_BINPROVIDERS")
         selected_provider_names = (
             [provider_name.strip() for provider_name in raw_provider_names.split(",")]
             if raw_provider_names
             else list(DEFAULT_PROVIDER_NAMES)
         )
-        dependency_providers = [
+        dependency_providers: list[BinProvider] = [
             EnvProvider(install_root=None, bin_dir=None)
             if provider_name == "env"
             else PROVIDER_CLASS_BY_NAME[provider_name]()
@@ -275,9 +313,46 @@ class PyinfraProvider(BinProvider):
                     if python_loaded.loaded_binprovider is not None
                     else self.name
                 ),
+                resolved_provider=python_loaded.loaded_binprovider,
                 cache_kind="dependency",
             )
         return loaded
+
+    def default_docs_url_handler(
+        self,
+        bin_name: BinName,
+        **context,
+    ) -> str | None:
+        package = self._docs_url_package_name(bin_name)
+        if not package:
+            return None
+        # pyinfra auto-routes to brew on macOS and apt on Debian/Ubuntu; only
+        # emit URLs for hosts we recognize and return None for everything
+        # else so callers can fall back to the next provider.
+        if OPERATING_SYSTEM == "darwin":
+            return f"https://formulae.brew.sh/formula/{package}"
+        distro_id, codename = "", ""
+        try:
+            with open("/etc/os-release", encoding="utf-8") as fh:
+                for raw in fh:
+                    line = raw.strip()
+                    if not line or "=" not in line or line.startswith("#"):
+                        continue
+                    key, _, value = line.partition("=")
+                    value = value.strip().strip('"').strip("'")
+                    if key == "ID":
+                        distro_id = value.lower()
+                    elif (
+                        key in ("VERSION_CODENAME", "UBUNTU_CODENAME") and not codename
+                    ):
+                        codename = value.lower()
+        except OSError:
+            return None
+        if distro_id == "ubuntu":
+            return f"https://packages.ubuntu.com/{codename or 'noble'}/{package}"
+        if distro_id == "debian":
+            return f"https://packages.debian.org/{codename or 'stable'}/{package}"
+        return None
 
     @remap_kwargs({"packages": "install_args"})
     def default_install_handler(
@@ -290,16 +365,14 @@ class PyinfraProvider(BinProvider):
         no_cache: bool = False,
         timeout: int | None = None,
     ) -> str:
-        install_args = install_args or self.get_install_args(bin_name)
         if self.dry_run:
-            logger.info(
-                "DRY RUN (%s): pyinfra install %s",
-                self.__class__.__name__,
-                " ".join(install_args),
-            )
-            return f"DRY RUN: would install {install_args} via pyinfra"
-
-        pyinfra_abspath = self.INSTALLER_BINARY(no_cache=no_cache).loaded_abspath
+            logger.info("DRY RUN (%s): install %s", self.name, bin_name)
+            return f"DRY RUN: would install {install_args or bin_name} via pyinfra"
+        install_args = install_args or self.get_install_args(bin_name)
+        pyinfra_abspath = self.INSTALLER_BINARY(
+            no_cache=no_cache,
+            install=True,
+        ).loaded_abspath
         assert pyinfra_abspath
 
         return pyinfra_package_install(
@@ -321,16 +394,14 @@ class PyinfraProvider(BinProvider):
         no_cache: bool = False,
         timeout: int | None = None,
     ) -> str:
-        install_args = install_args or self.get_install_args(bin_name)
         if self.dry_run:
-            logger.info(
-                "DRY RUN (%s): pyinfra update %s",
-                self.__class__.__name__,
-                " ".join(install_args),
-            )
-            return f"DRY RUN: would update {install_args} via pyinfra"
-
-        pyinfra_abspath = self.INSTALLER_BINARY(no_cache=no_cache).loaded_abspath
+            logger.info("DRY RUN (%s): update %s", self.name, bin_name)
+            return f"DRY RUN: would update {install_args or bin_name} via pyinfra"
+        install_args = install_args or self.get_install_args(bin_name)
+        pyinfra_abspath = self.INSTALLER_BINARY(
+            no_cache=no_cache,
+            install=True,
+        ).loaded_abspath
         assert pyinfra_abspath
 
         return pyinfra_package_install(
@@ -354,15 +425,10 @@ class PyinfraProvider(BinProvider):
         no_cache: bool = False,
         timeout: int | None = None,
     ) -> bool:
-        install_args = install_args or self.get_install_args(bin_name)
         if self.dry_run:
-            logger.info(
-                "DRY RUN (%s): pyinfra uninstall %s",
-                self.__class__.__name__,
-                " ".join(install_args),
-            )
+            logger.info("DRY RUN (%s): uninstall %s", self.name, bin_name)
             return True
-
+        install_args = install_args or self.get_install_args(bin_name)
         pyinfra_abspath = self.INSTALLER_BINARY(no_cache=no_cache).loaded_abspath
         assert pyinfra_abspath
 

@@ -1,9 +1,9 @@
 [project]
 name = "abxpkg"
-version = "1.10.6"
+version = "1.13.234"
 description = "System package manager interfaces with Python type hints"
 authors = [{name = "Nick Sweeting"}, {name = "ArchiveBox"}]
-requires-python = ">=3.11"
+requires-python = ">=3.12,<3.15"
 license = {text = "MIT"}
 readme = "README.md"
 keywords = [
@@ -26,7 +26,6 @@ classifiers = [
     "Programming Language :: Python",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3 :: Only",
-    "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
     "Programming Language :: Python :: 3.14",
@@ -40,11 +39,12 @@ classifiers = [
 ]
 
 dependencies = [
-    "pip>=26.0.1",
     "typing-extensions>=4.15.0",
     "platformdirs>=4.9.2",
     "pydantic>=2.12.5",
+    "click>=8.0",
     "rich-click>=1.9.7",
+    "packaging>=26.3",
 ]
 
 [project.scripts]
@@ -55,8 +55,12 @@ abx = "abxpkg.cli:abx_main"
 rich = [
     "rich>=14.0.0",
 ]
+abxbus = [
+    "abxbus>=2.5.9",
+]
 pyinfra = [
-    'pyinfra>=3.6.1',
+    'pyinfra>=3.11.0',
+    'paramiko>=5.0.0',  # Older versions allow SHA-1 (CVE-2026-44405).
 ]
 ansible = [
     'ansible>=12.3.0',
@@ -64,7 +68,7 @@ ansible = [
     'ansible-runner>=2.4.2',
 ]
 all = [
-    "abxpkg[rich,pyinfra,ansible]",
+    "abxpkg[rich,abxbus,pyinfra,ansible]",
 ]
 
 [build-system]
@@ -74,16 +78,16 @@ build-backend = "hatchling.build"
 [tool.hatch.build.targets.wheel]
 packages = ["abxpkg"]
 
+[tool.hatch.build.targets.wheel.hooks.custom]
+path = "hatch_build.py"
+
 [tool.hatch.build.targets.sdist]
 include = [
     "abxpkg/**",
-    "abxpkg/js/base/config.json",
-    "abxpkg/js/base/utils.js",
-    "abxpkg/js/chrome/config.json",
-    "abxpkg/js/chrome/chrome_utils.js",
     "README.md",
     "LICENSE",
     "pyproject.toml",
+    "hatch_build.py",
 ]
 
 [dependency-groups]
@@ -95,24 +99,24 @@ dev = [
     "django-admin-data-views>=0.3.1",
     "django-pydantic-field>=0.3.9",
     "django-jsonform>=2.22.0",
-    "pytest>=9.0.2",
+    "abxbus>=2.5.9",
+    "pytest>=9.0.3,<9.1",  # pytest-codeblocks still uses the collect hook removed in 9.1.
+    "pytest-codeblocks>=0.17.0",
+    "pytest-github-actions-annotate-failures>=0.4.0",
     "rich>=14.0.0",
     "prek>=0.3.6",
     "ruff>=0.15.7",
     "ty>=0.0.24",
     "pytest-asyncio>=1.3.0",
+    "playwright>=1.63.0",
+    "pytest-xdist>=3.8.0",
+    "rangehttpserver==1.4.0",
+    "hatchling>=1.33.0",
 ]
-
-[tool.uv]
-# Pin lockfile resolution to a recent upstream cutoff so CI/test runs stay
-# reproducible. ``uv`` (as of 0.8.x) requires a literal RFC 3339 date/time
-# here, not a relative duration like ``"5 days"`` — passing an invalid value
-# silently disables the cutoff and regenerates the lockfile on every invoke.
-exclude-newer = "2026-04-04T00:00:00Z"
 
 [tool.mypy]
 mypy_path = "abxpkg"
-python_version = "3.11"
+python_version = "3.12"
 warn_return_any = true
 warn_unused_configs = true
 plugins = [
@@ -128,14 +132,16 @@ exclude = [
 ]
 reportMissingImports = true
 reportMissingTypeStubs = false
-pythonVersion = "3.11"
+pythonVersion = "3.12"
 pythonPlatform = "Linux"
 
 [tool.pytest.ini_options]
-testpaths = ["tests"]
+testpaths = ["tests", "README.md", "django_example_project/README.md", "AGENTS.md", "skills", "docs"]
+addopts = ["--codeblocks"]
 markers = [
     "root_required: tests that require root privileges and run in the privileged live-integration job",
     "docker_required: tests that require a working Docker daemon and run in the Linux live-integration job",
+    "live_required: documentation examples that require provisioned package-manager runtimes or live indexes",
 ]
 
 [tool.ty.src]
@@ -146,9 +152,13 @@ exclude = [
 
 
 [project.urls]
-Homepage = "https://github.com/ArchiveBox/abxpkg"
+Homepage = "https://abxpkg.archivebox.io/"
 Source = "https://github.com/ArchiveBox/abxpkg"
-Documentation = "https://github.com/ArchiveBox/abxpkg"
+Documentation = "https://abxpkg.archivebox.io/"
 "Bug Tracker" = "https://github.com/ArchiveBox/abxpkg/issues"
 Changelog = "https://github.com/ArchiveBox/abxpkg/releases"
 Donate = "https://github.com/ArchiveBox/ArchiveBox/wiki/Donations"
+
+[tool.ruff.lint]
+# Keep the pre-0.16 Ruff policy explicit when upgrading the linter.
+select = ["E4", "E7", "E9", "F"]

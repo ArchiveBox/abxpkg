@@ -1,373 +1,345 @@
 name: Run Tests
 
 on:
-  push:
-    branches: [ "main" ]
+  schedule:
+    - cron: '11 2,10,18 * * *'
   pull_request:
     branches: [ "main" ]
+  push:
+    branches: [main]
   workflow_dispatch:
+    inputs:
+      platform:
+        description: Coverage platform
+        type: choice
+        default: linux
+        options: [linux, macos]
 
 permissions:
   contents: read
+  actions: read
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: 'true'
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.event_name == 'workflow_dispatch' && github.run_id || github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
 
 jobs:
   precheck:
-    runs-on: ubuntu-latest
+    needs: discover-tests
+    if: ${{ !cancelled() && github.event_name != 'schedule' && inputs.platform != 'macos' }}
+    runs-on: >-
+      ${{ github.repository == 'ArchiveBox/abxpkg' && github.ref == 'refs/heads/main' &&
+          (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
+          needs.discover-tests.result == 'success' &&
+          fromJSON(needs.discover-tests.outputs.runner) || 'ubuntu-26.04' }}
     timeout-minutes: 20
+    env:
+      REQUIRE_LOCAL_PROXY: >-
+        ${{ github.repository == 'ArchiveBox/abxpkg' && github.ref == 'refs/heads/main' &&
+            (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
 
     steps:
-    - uses: actions/checkout@v6
+    - name: Require a local runner for protected dependency downloads
+      if: env.REQUIRE_LOCAL_PROXY == 'true' && runner.environment != 'self-hosted'
+      run: |
+        echo '::error::No authorized local CI runner selected for archivebox-proxy dependency downloads.'
+        exit 1
+
+    - name: Set up archivebox-proxy
+      if: env.REQUIRE_LOCAL_PROXY == 'true' && runner.environment == 'self-hosted'
+      uses: ArchiveBox/monorepo/.github/actions/setup-archivebox-proxy@f91164d859e94809c97b1df8d0d45bac01fb89d3
+      with:
+        proxy: ${{ vars.ARCHIVEBOX_PROXY_LAN_URL }}
+        ca: ${{ vars.ARCHIVEBOX_PROXY_CA }}
+
+    - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
     - name: Setup Python
-      uses: actions/setup-python@v6
+      id: python
+      uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
       with:
         python-version: '3.12'
 
     - name: Install uv
-      uses: astral-sh/setup-uv@v8.0.0
+      uses: astral-sh/setup-uv@cec208311dfd045dd5311c1add060b2062131d57 # v8.0.0
       with:
-        enable-cache: true
-        cache-dependency-glob: "uv.lock"
+        version: "0.13.5"
+        enable-cache: false
+        cache-dependency-glob: "pyproject.toml"
 
-    - name: Setup venv and install pip dependencies
+    - name: Install locked dependencies
+      env:
+        CI_RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        CI_PYTHON: ${{ steps.python.outputs.python-version }}
+        UV_NO_CACHE: ${{ runner.environment == 'self-hosted' && '0' || '1' }}
       run: |
-        uv venv --python "3.12" \
-        && uv sync --all-extras --all-groups --no-cache \
-        && uv pip install pip \
-        && echo "/home/linuxbrew/.linuxbrew/bin" >> "$GITHUB_PATH" \
-        && if [ -d /nix/var/nix/profiles/default/bin ]; then echo "/nix/var/nix/profiles/default/bin" >> "$GITHUB_PATH"; fi
+        # Checkout and job cleanup both delete the Ansible dependency tree.
+        # Keep it in the runner tool cache and reconcile it against uv.lock.
+        if [[ "$CI_RUNNER_ENVIRONMENT" == self-hosted ]]; then
+          root="${RUNNER_TOOL_CACHE:?}/uv/$GITHUB_REPOSITORY/$RUNNER_NAME"
+          export UV_CACHE_DIR="$root/cache"
+          export UV_PROJECT_ENVIRONMENT="$root/$CI_PYTHON"
+        fi
+        uv sync --locked --python "$pythonLocation/bin/python" --all-extras --all-groups
+        # Provider tests must not inherit an override for their own uv projects.
+        if [[ "$CI_RUNNER_ENVIRONMENT" == self-hosted ]]; then
+          ln -sT "$UV_PROJECT_ENVIRONMENT" .venv
+        fi
 
     - name: Run pre-commit checks
-      run: uv run prek run --all-files
+      run: uv run --no-sync prek run --all-files --show-diff-on-failure
 
-  discover-standard-tests:
-    needs: precheck
-    runs-on: ubuntu-latest
+
+  discover-tests:
+    permissions:
+      actions: read
+      contents: read
+      id-token: write
+    runs-on: ubuntu-26.04
     timeout-minutes: 20
     outputs:
-      test-files: ${{ steps.set-matrix.outputs.test-files }}
+      tests: ${{ steps.set-matrix.outputs.tests }}
+      runner: ${{ steps.runner.outputs.use-runner || '["ubuntu-26.04"]' }}
+      run_tests: ${{ steps.gate.outputs.run_tests }}
+      platform: ${{ steps.gate.outputs.platform }}
+      scheduled_key: ${{ steps.changes.outputs.key }}
 
     steps:
-    - uses: actions/checkout@v6
+    - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
-    - name: Discover standard test files
-      id: set-matrix
+    - name: Check scheduled macOS inputs
+      id: changes
+      if: github.event_name == 'schedule' || inputs.platform == 'macos'
+      uses: ArchiveBox/monorepo/.github/actions/changed-scheduled-inputs@main
+
+    - name: Select coverage cadence
+      id: gate
+      env:
+        MACOS: ${{ github.event_name == 'schedule' || inputs.platform == 'macos' }}
+        CHANGED: ${{ steps.changes.outputs.changed }}
       run: |
-        json_array="["
-        first=true
-        for test_file in $(find tests -maxdepth 1 -name 'test_*.py' -type f | sort); do
-          if [ "$first" = true ]; then
-            first=false
-          else
-            json_array+=","
-          fi
+        if [[ "$MACOS" == true ]]; then
+          echo 'platform=macos' >> "$GITHUB_OUTPUT"
+          echo "run_tests=$CHANGED" >> "$GITHUB_OUTPUT"
+        else
+          echo 'platform=linux' >> "$GITHUB_OUTPUT"
+          echo 'run_tests=true' >> "$GITHUB_OUTPUT"
+        fi
 
-          test_name=$(basename "$test_file" .py | sed 's/^test_//')
-          json_array+="{\"path\":\"$test_file\",\"name\":\"$test_name\"}"
-        done
-        json_array+="]"
+    - name: Select available CI capacity
+      id: runner
+      if: steps.gate.outputs.run_tests == 'true' && steps.gate.outputs.platform == 'linux' && vars.UGNAS_CI_ENABLED != 'false' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
+      uses: ArchiveBox/monorepo/.github/actions/select-ci-runner@main
+      with:
+        github-token: ${{ secrets.RUNNER_STATUS_TOKEN }}
 
-        echo "test-files=$json_array" >> "$GITHUB_OUTPUT"
-        echo "$json_array"
+    - &proxy
+      name: Set up archivebox-proxy
+      if: >-
+        github.repository == 'ArchiveBox/abxpkg' && github.ref == 'refs/heads/main' &&
+        (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+      uses: ArchiveBox/monorepo/.github/actions/setup-archivebox-proxy@f91164d859e94809c97b1df8d0d45bac01fb89d3
+      with:
+        proxy: ${{ vars[runner.environment == 'self-hosted' && 'ARCHIVEBOX_PROXY_LAN_URL' || 'ARCHIVEBOX_PROXY_TAILNET_URL'] }}
+        ca: ${{ vars.ARCHIVEBOX_PROXY_CA }}
+        tailscale-tags: ${{ vars.ARCHIVEBOX_PROXY_TAILSCALE_TAGS }}
+        tailscale-client-id: ${{ vars.ARCHIVEBOX_PROXY_TAILSCALE_CLIENT_ID }}
+        tailscale-audience: ${{ vars.ARCHIVEBOX_PROXY_TAILSCALE_AUDIENCE }}
 
-  build:
-    name: ${{ matrix.target.os }} py${{ matrix.target.python_version }} ${{ matrix.test.name }}
-    needs: [precheck, discover-standard-tests]
-    runs-on: ${{ matrix.target.os }}
+    - name: Install uv
+      uses: astral-sh/setup-uv@cec208311dfd045dd5311c1add060b2062131d57 # v8.0.0
+      with:
+        version: "0.13.5"
+        enable-cache: false
+
+    - name: Discover test files
+      id: set-matrix
+      if: steps.gate.outputs.run_tests == 'true'
+      env:
+        CI_TEST_PLATFORM: ${{ steps.gate.outputs.platform }}
+        LOCAL_CI_ONLINE_RUNNERS: ${{ steps.runner.outputs.online-runners || 0 }}
+      run: |
+        uv run --no-project python .github/test_ci_test_matrix.py
+        uv run --no-project python .github/ci_test_matrix.py >> "$GITHUB_OUTPUT"
+
+  tests:
+    permissions:
+      actions: read
+      contents: read
+      id-token: write
+    name: ${{ matrix.test.os_name }} py${{ matrix.test.python_version }} ${{ matrix.test.name }}
+    needs: discover-tests
+    if: needs.discover-tests.outputs.run_tests == 'true'
+    runs-on: ${{ matrix.test.local && fromJSON(needs.discover-tests.outputs.runner) || matrix.test.os }}
     timeout-minutes: 20
-    if: ${{ needs.discover-standard-tests.outputs.test-files != '[]' }}
     strategy:
       fail-fast: false
-      max-parallel: 20
       matrix:
-        target:
-        - os: ubuntu-latest
-          python_version: '3.11'
-        - os: ubuntu-latest
-          python_version: '3.14'
-        - os: macOS-latest
-          python_version: '3.13'
-        test: ${{ fromJson(needs.discover-standard-tests.outputs.test-files) }}
+        test: ${{ fromJson(needs.discover-tests.outputs.tests) }}
 
     steps:
-    - uses: actions/checkout@v6
+    - *proxy
+
+    - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+
+    - name: Use the standard Ubuntu archive on hosted Linux
+      if: runner.os == 'Linux' && runner.environment == 'github-hosted'
+      run: |
+        # Cloud mirrors can trickle bytes indefinitely without triggering
+        # APT's stall timeout: https://github.com/actions/runner-images/issues/14823
+        if [[ -f /etc/apt/apt-mirrors.txt ]]; then
+          sudo sed -Ei '\#^http://(azure|us-east-2\.ec2)\.archive\.ubuntu\.com/ubuntu/[[:space:]]+priority:1$#d' /etc/apt/apt-mirrors.txt
+          cat /etc/apt/apt-mirrors.txt
+        fi
 
     - name: Setup Python
-      uses: actions/setup-python@v6
+      id: python
+      uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
       with:
-        python-version: ${{ matrix.target.python_version }}
+        python-version: ${{ matrix.test.python_version }}
    
     - name: Install uv
-      uses: astral-sh/setup-uv@v8.0.0
+      uses: astral-sh/setup-uv@cec208311dfd045dd5311c1add060b2062131d57 # v8.0.0
       with:
-        enable-cache: true
-        cache-dependency-glob: "uv.lock"
+        version: "0.13.5"
+        enable-cache: false
 
-    - name: Setup pnpm
-      uses: pnpm/action-setup@v5.0.0
+
+    - name: Set up Go for CLI installer coverage
+      if: matrix.test.name == 'cli'
+      uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
       with:
-        version: 10.19.0
+        go-version: '1.25.0'
+        cache: false
 
-    - name: Setup Node
-      uses: actions/setup-node@v6
+    # Run one clean install per matrix through the same CI proxy.
+    - name: Cache Python wheels
+      if: strategy.job-index != 0 && runner.environment == 'github-hosted'
+      uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
       with:
-        node-version: '22'
+        path: ${{ runner.temp }}/uv-cache
+        key: uv-sync-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.python.outputs.python-version }}-${{ hashFiles('uv.lock') }}
+        restore-keys: uv-sync-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.python.outputs.python-version }}-
 
-    - name: Setup Yarn (classic + Berry)
+    - name: Install locked dependencies
+      env:
+        CI_RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        CI_PYTHON: ${{ steps.python.outputs.python-version }}
+        UV_NO_CACHE: ${{ strategy.job-index == 0 && '1' || '0' }}
+        UV_CACHE_DIR: ${{ runner.temp }}/uv-cache
       run: |
-        npm install -g yarn@1.22.22
-        if [ "$(uname -s)" = "Darwin" ]; then
-          YARN_BERRY_PREFIX="/opt/homebrew/opt/yarn-berry"
-          YARN_BERRY_ALIAS="/opt/homebrew/bin/yarn-berry"
-        elif [ -d /home/linuxbrew/.linuxbrew/opt ]; then
-          YARN_BERRY_PREFIX="/home/linuxbrew/.linuxbrew/opt/yarn-berry"
-          YARN_BERRY_ALIAS="/home/linuxbrew/.linuxbrew/bin/yarn-berry"
+        echo "ABXPKG_LIB_DIR=$RUNNER_TEMP/abxpkg-tests-${{ github.run_id }}-${{ matrix.test.name }}" >> "$GITHUB_ENV"
+        # Checkout and job cleanup both delete the Ansible dependency tree.
+        # Keep it in the runner tool cache and reconcile it against uv.lock.
+        if [[ "$CI_RUNNER_ENVIRONMENT" == self-hosted && "$UV_NO_CACHE" == 0 ]]; then
+          root="${RUNNER_TOOL_CACHE:?}/uv/$GITHUB_REPOSITORY/$RUNNER_NAME"
+          export UV_CACHE_DIR="$root/cache"
+          export UV_PROJECT_ENVIRONMENT="$root/$CI_PYTHON"
+        fi
+        uv sync --locked --python "$pythonLocation/bin/python" --all-extras
+        # Provider tests must not inherit an override for their own uv projects.
+        if [[ "$CI_RUNNER_ENVIRONMENT" == self-hosted && "$UV_NO_CACHE" == 0 ]]; then
+          ln -sT "$UV_PROJECT_ENVIRONMENT" .venv
+        fi
+
+    - name: Run discovered test file
+      env:
+        TEST_PATH: ${{ matrix.test.path }}
+        TEST_WORKERS: ${{ matrix.test.name == 'cli' && !matrix.test.local && matrix.test.os_name == 'linux' && 4 || 0 }}
+      run: |
+        if [[ -r "${GIT_SSL_CAINFO:-}" && -r "${ARCHIVEBOX_PROXY_CA_CERT:-}" ]]; then
+          # The installer clones successfully, then brew update clears
+          # GIT_SSL_CAINFO before fetching again. Brew retains HOME, so give
+          # only Homebrew's GitHub remotes the same job-local trust bundle.
+          brew_git=$(mktemp "$RUNNER_TEMP/abxpkg-brew.XXXXXX")
+          git config --file "$brew_git" http.https://github.com/Homebrew/.sslCAInfo "$GIT_SSL_CAINFO"
+          git config --file "$HOME/.gitconfig" --add include.path "$brew_git"
+          trap 'git config --file "$HOME/.gitconfig" --fixed-value --unset-all include.path "$brew_git"' EXIT
+        fi
+        if [[ -r "${CURL_CA_BUNDLE:-}" && -z "${HOMEBREW_CURLRC:-}" ]]; then
+          # Portable Ruby is downloaded by Homebrew's own curl invocation.
+          # Keep that subprocess on the same system + CI proxy trust bundle.
+          export HOMEBREW_CURLRC="$RUNNER_TEMP/abxpkg-homebrew.curlrc"
+          printf 'cacert = "%s"\n' "$CURL_CA_BUNDLE" > "$HOMEBREW_CURLRC"
+        fi
+        if [[ "$RUNNER_ENVIRONMENT" == github-hosted && -r "${ARCHIVEBOX_PROXY_CA_CERT:-}" && -r "${SSL_CERT_FILE:-}" ]]; then
+          # Cargo's libcurl does not inherit CURL_CA_BUNDLE.
+          export CARGO_HTTP_CAINFO="$SSL_CERT_FILE"
+          # Nix reads nix.conf after its SSL env defaults, so an existing macOS
+          # ssl-cert-file setting can win. NIX_CONFIG is applied after nix.conf.
+          export NIX_CONFIG="${NIX_CONFIG:+$NIX_CONFIG$'\n'}ssl-cert-file = $SSL_CERT_FILE"
+          export NIX_INSTALLER_SSL_CERT_FILE="$SSL_CERT_FILE"
+        fi
+        if [[ "$TEST_WORKERS" != 0 ]]; then
+          # These CLI tests measure sub-100ms wall-clock startup. Concurrent
+          # package installs from other xdist workers measure CPU contention
+          # instead, so run them alone, then every remaining case in parallel.
+          startup_tests='test_warm_run_uses_cached_exec_plan_without_loading_cli_frameworks or test_dependency_scripts_with_distinct_paths_keep_warm_exec_plans'
+          uv run --no-sync pytest -vv --tb=long "$TEST_PATH" -k "$startup_tests"
+          uv run --no-sync pytest -vv --tb=long -n "$TEST_WORKERS" "$TEST_PATH" -k "not ($startup_tests)"
         else
-          YARN_BERRY_PREFIX="/usr/local/yarn-berry"
-          YARN_BERRY_ALIAS="/usr/local/bin/yarn-berry"
+          uv run --no-sync pytest -vv --tb=long "$TEST_PATH"
         fi
-        YARN_BERRY_ALIAS_DIR="$(dirname "$YARN_BERRY_ALIAS")"
-        mkdir -p "$YARN_BERRY_ALIAS_DIR"
-        export PATH="$YARN_BERRY_ALIAS_DIR:$PATH"
-        echo "$YARN_BERRY_ALIAS_DIR" >> "$GITHUB_PATH"
-        npm install --prefix "$YARN_BERRY_PREFIX" @yarnpkg/cli-dist@4.13.0
-        ln -sf "$YARN_BERRY_PREFIX/node_modules/.bin/yarn" "$YARN_BERRY_ALIAS"
-        "$YARN_BERRY_ALIAS" --version | grep -q '^4\.'
-        command -v yarn
-        yarn --version
-        command -v yarn-berry
-        yarn-berry --version
-        yarn --version | grep -q '^1\.' || { echo "ERROR: yarn is not 1.x"; exit 1; }
 
-    - name: Setup Bun
-      uses: oven-sh/setup-bun@v2
-      with:
-        bun-version: latest
-
-    - name: Setup Deno
-      uses: denoland/setup-deno@v2
-      with:
-        deno-version: v2.x
-
-    - name: Setup Go
-      uses: actions/setup-go@v6
-      with:
-        go-version: '1.25'
-
-    - name: Install Nix
-      uses: DeterminateSystems/nix-installer-action@v22
-
-    - name: Setup venv and install pip dependencies
-      run: |
-        export PNPM_HOME="${RUNNER_TEMP}/pnpm"
-        uv venv --python "${{ matrix.target.python_version }}"
-        uv sync --all-extras
-        uv pip install pip
-        mkdir -p "$PNPM_HOME"
-        echo "$PNPM_HOME" >> "$GITHUB_PATH"
-        echo "/home/linuxbrew/.linuxbrew/bin" >> "$GITHUB_PATH"
-        if [ -d /nix/var/nix/profiles/default/bin ]; then echo "/nix/var/nix/profiles/default/bin" >> "$GITHUB_PATH"; fi
-
-    - name: Environment diagnostic
-      run: |
-        echo "=== OS ==="; uname -a
-        # Activate the uv-managed venv so ``.venv/bin`` (where
-        # ``uv sync --all-extras`` installs pyinfra / ansible / pip /
-        # etc.) is on PATH, matching what ``uv run pytest`` sees.
-        if [ -d .venv/bin ]; then
-          export PATH="$PWD/.venv/bin:$PATH"
-          echo "=== venv === $PWD/.venv"
-        fi
-        echo "=== PATH ==="; echo "$PATH" | tr ':' '\n'
-        for bin in python pip uv node npm pnpm yarn bun deno go gem cargo rustc brew apt-get dpkg docker nix nix-env ansible ansible-playbook pyinfra sh bash; do
-          path=$(command -v "$bin" 2>/dev/null || true)
-          if [ -z "$path" ]; then
-            echo "=== $bin === (not installed)"
-            continue
-          fi
-          case "$bin" in
-            # go uses the ``version`` subcommand, not a ``--version`` flag
-            go)       ver=$("$bin" version 2>/dev/null | head -1 || true) ;;
-            # some tools print corepack/network noise to stderr during the
-            # first version probe; capture stdout only.
-            pnpm|yarn|bun|deno|brew)
-                      ver=$("$bin" --version 2>/dev/null | head -1 || true) ;;
-            *)        ver=$("$bin" --version 2>&1 | head -1 || true) ;;
-          esac
-          echo "=== $bin === $path :: $ver"
-        done
-
-    - name: Run standard test file
-      run: |
-        export PNPM_HOME="${RUNNER_TEMP}/pnpm"
-        export PATH="$PNPM_HOME:$PATH"
-        set +e
-        uv run pytest -vv --tb=long -m "not root_required and not docker_required" "${{ matrix.test.path }}"
-        status=$?
-        set -e
-        if [ "$status" -eq 0 ] || [ "$status" -eq 5 ]; then
-          exit 0
-        fi
-        exit "$status"
-
-  discover-live-tests:
-    needs: precheck
-    runs-on: ubuntu-latest
+  package:
+    permissions:
+      actions: read
+      contents: read
+      id-token: write
+    # Build concurrently; release.yml still requires this entire workflow green.
+    if: github.event_name != 'schedule' && inputs.platform != 'macos'
+    runs-on: ubuntu-26.04
     timeout-minutes: 20
-    outputs:
-      live-tests: ${{ steps.set-matrix.outputs.live-tests }}
 
     steps:
-    - uses: actions/checkout@v6
-
-    - name: Discover live integration test files
-      id: set-matrix
-      run: |
-        json_array="["
-        first=true
-        for test_file in $(rg -l "def test_provider_direct_methods_exercise_real_lifecycle" tests/test_*.py | sort); do
-          test_name=$(basename "$test_file" .py | sed 's/^test_//')
-          needs_docker=false
-          if grep -q "@pytest.mark.docker_required" "$test_file"; then
-            needs_docker=true
-          fi
-
-          os_targets="ubuntu-latest macOS-latest"
-          if grep -q "@pytest.mark.docker_required" "$test_file" || grep -q "@pytest.mark.root_required" "$test_file" || grep -q 'skipif("darwin"' "$test_file"; then
-            os_targets="ubuntu-latest"
-          elif grep -q 'require_tool("brew")' "$test_file" && ! grep -q 'require_tool("apt-get")' "$test_file" && ! grep -q "operations.apt.packages" "$test_file" && ! grep -q "ansible.builtin.apt" "$test_file"; then
-            os_targets="macOS-latest"
-          fi
-
-          for os_target in $os_targets; do
-            os_name=$(printf '%s' "$os_target" | tr '[:upper:]' '[:lower:]' | sed 's/-latest//')
-            entry="{\"name\":\"${test_name}-${os_name}\",\"path\":\"$test_file\",\"os\":\"$os_target\",\"needs_docker\":$needs_docker}"
-            if [ "$first" = true ]; then first=false; else json_array+=","; fi
-            json_array+="$entry"
-          done
-        done
-        json_array+="]"
-
-        echo "live-tests=$json_array" >> "$GITHUB_OUTPUT"
-        echo "$json_array"
-
-  live-integration:
-    name: ${{ matrix.live.name }}
-    needs: [precheck, discover-live-tests]
-    runs-on: ${{ matrix.live.os }}
-    timeout-minutes: 20
-    if: ${{ needs.discover-live-tests.outputs.live-tests != '[]' }}
-    strategy:
-      fail-fast: false
-      max-parallel: 20
-      matrix:
-        live: ${{ fromJson(needs.discover-live-tests.outputs.live-tests) }}
-
-    steps:
-    - uses: actions/checkout@v6
+    - *proxy
+    - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
     - name: Setup Python
-      uses: actions/setup-python@v6
+      uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
       with:
         python-version: '3.12'
 
     - name: Install uv
-      uses: astral-sh/setup-uv@v8.0.0
+      uses: astral-sh/setup-uv@cec208311dfd045dd5311c1add060b2062131d57 # v8.0.0
       with:
-        enable-cache: true
-        cache-dependency-glob: "uv.lock"
+        version: "0.13.5"
+        enable-cache: false
 
-    - name: Setup pnpm
-      uses: pnpm/action-setup@v5.0.0
-      with:
-        version: 10.19.0
-
-    - name: Setup Node
-      uses: actions/setup-node@v6
-      with:
-        node-version: '22'
-
-    - name: Setup Yarn (classic + Berry)
+    - name: Build and validate distributions
       run: |
-        npm install -g yarn@1.22.22
-        if [ "$(uname -s)" = "Darwin" ]; then
-          YARN_BERRY_PREFIX="/opt/homebrew/opt/yarn-berry"
-          YARN_BERRY_ALIAS="/opt/homebrew/bin/yarn-berry"
-        elif [ -d /home/linuxbrew/.linuxbrew/opt ]; then
-          YARN_BERRY_PREFIX="/home/linuxbrew/.linuxbrew/opt/yarn-berry"
-          YARN_BERRY_ALIAS="/home/linuxbrew/.linuxbrew/bin/yarn-berry"
-        else
-          YARN_BERRY_PREFIX="/usr/local/yarn-berry"
-          YARN_BERRY_ALIAS="/usr/local/bin/yarn-berry"
-        fi
-        YARN_BERRY_ALIAS_DIR="$(dirname "$YARN_BERRY_ALIAS")"
-        mkdir -p "$YARN_BERRY_ALIAS_DIR"
-        export PATH="$YARN_BERRY_ALIAS_DIR:$PATH"
-        echo "$YARN_BERRY_ALIAS_DIR" >> "$GITHUB_PATH"
-        npm install --prefix "$YARN_BERRY_PREFIX" @yarnpkg/cli-dist@4.13.0
-        ln -sf "$YARN_BERRY_PREFIX/node_modules/.bin/yarn" "$YARN_BERRY_ALIAS"
-        "$YARN_BERRY_ALIAS" --version | grep -q '^4\.'
-        command -v yarn
-        yarn --version
-        command -v yarn-berry
-        yarn-berry --version
-        yarn --version | grep -q '^1\.' || { echo "ERROR: yarn is not 1.x"; exit 1; }
+        uv build --out-dir dist
+        uv publish --dry-run --trusted-publishing never dist/*.whl dist/*.tar.gz
+        uv run --no-project python - <<'PY' > dist/SHA256SUMS
+        from hashlib import sha256
+        from pathlib import Path
 
-    - name: Setup Bun
-      uses: oven-sh/setup-bun@v2
+        dist = Path("dist")
+        artifacts = sorted((*dist.glob("*.whl"), *dist.glob("*.tar.gz")))
+        if len(list(dist.glob("*.whl"))) != 1 or len(list(dist.glob("*.tar.gz"))) != 1:
+            raise SystemExit(f"Expected one wheel and one sdist, found: {artifacts}")
+        for artifact in artifacts:
+            print(f"{sha256(artifact.read_bytes()).hexdigest()}  {artifact.name}")
+        PY
+
+    - name: Upload tested distributions
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
       with:
-        bun-version: latest
+        name: abxpkg-dist-${{ github.sha }}
+        path: |
+          dist/*.whl
+          dist/*.tar.gz
+          dist/SHA256SUMS
+        if-no-files-found: error
+        retention-days: 90
 
-    - name: Setup Deno
-      uses: denoland/setup-deno@v2
-      with:
-        deno-version: v2.x
-
-    - name: Setup Go
-      uses: actions/setup-go@v6
-      with:
-        go-version: '1.25'
-
-    - name: Install Nix
-      uses: DeterminateSystems/nix-installer-action@v22
-
-    - name: Setup Docker
-      if: ${{ matrix.live.needs_docker }}
-      uses: docker/setup-docker-action@v5.0.0
-      env:
-        LIMA_START_ARGS: --vm-type=vz
-      with:
-        daemon-config: |
-          {
-            "debug": true
-          }
-
-    - name: Setup venv and install pip dependencies
-      run: |
-        export PNPM_HOME="${RUNNER_TEMP}/pnpm"
-        uv venv --python "3.12"
-        uv sync --all-extras
-        uv pip install pip
-        mkdir -p "$PNPM_HOME"
-        echo "$PNPM_HOME" >> "$GITHUB_PATH"
-        echo "/home/linuxbrew/.linuxbrew/bin" >> "$GITHUB_PATH"
-        echo "/nix/var/nix/profiles/default/bin" >> "$GITHUB_PATH"
-
-    - name: Inspect Docker
-      if: ${{ matrix.live.needs_docker }}
-      run: |
-        docker version \
-        && docker info
-
-    - name: Run live package lifecycle test
-      run: |
-        export PNPM_HOME="${RUNNER_TEMP}/pnpm"
-        export PATH="$PNPM_HOME:$PATH:/nix/var/nix/profiles/default/bin:$PATH"
-        uv run pytest "${{ matrix.live.path }}" -k test_provider_direct_methods_exercise_real_lifecycle
+  scheduled-complete:
+    name: 'Scheduled inputs: ${{ needs.discover-tests.outputs.scheduled_key }}'
+    needs: [discover-tests, tests]
+    if: needs.discover-tests.outputs.run_tests == 'true' && needs.discover-tests.outputs.platform == 'macos'
+    runs-on: ubuntu-26.04
+    steps:
+      - run: echo 'Scheduled macOS coverage completed successfully.'

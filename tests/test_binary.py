@@ -1,4 +1,8 @@
+import cProfile
+import logging
 import tempfile
+import threading
+import sys
 from pathlib import Path
 
 import pytest
@@ -6,7 +10,9 @@ import pytest
 from abxpkg import (
     Binary,
     BinProvider,
+    BrewProvider,
     EnvProvider,
+    GoGetProvider,
     NpmProvider,
     PipProvider,
     SemVer,
@@ -21,11 +27,179 @@ from abxpkg.exceptions import (
 
 
 class TestBinary:
+    @pytest.mark.parametrize("managed", [False, True])
+    def test_explicit_executable_never_uses_a_path_collision(self, tmp_path, managed):
+        executable = tmp_path / "private bin" / "python3"
+        executable.parent.mkdir()
+        executable.symlink_to(sys.executable)
+        provider = EnvProvider(
+            install_root=tmp_path / "lib" / "env" if managed else None,
+            PATH=str(Path(sys.executable).parent),
+        )
+        binary = Binary(name=str(executable), binproviders=[provider])
+        for no_cache in (False, True):
+            loaded = binary.load(no_cache=no_cache)
+            assert loaded.loaded_abspath == executable
+            assert loaded.exec(cmd=["--version"]).returncode == 0
+        executable.unlink()
+        with pytest.raises(BinaryLoadError):
+            binary.load(no_cache=True)
+        assert Binary(name="python3", binproviders=[provider]).load().is_valid
+
+    def test_load_formats_method_names_only_for_enabled_debug_logging(
+        self,
+        tmp_path,
+        caplog,
+    ):
+        binary = Binary(
+            name="python",
+            binproviders=[EnvProvider(install_root=tmp_path / "env")],
+        )
+        for level in (logging.INFO, logging.DEBUG):
+            profiler = cProfile.Profile()
+            with caplog.at_level(level, logger="abxpkg"):
+                loaded = profiler.runcall(binary.load)
+            assert loaded.is_valid
+            formatted = any(
+                getattr(entry.code, "co_name", None) == "_runtime_qualname"
+                for entry in profiler.getstats()
+            )
+            assert formatted == (level == logging.DEBUG)
+
+    def test_install_loads_later_provider_before_installing(self, tmp_path):
+        uv = UvProvider(install_root=tmp_path / "uv")
+        binary = Binary(name="pytest", binproviders=[uv, EnvProvider()])
+        result = binary.install()
+        assert result.loaded_binprovider.name == "env"
+        assert result.exec(cmd=["--version"]).returncode == 0
+        assert not (tmp_path / "uv" / "venv").exists()
+
+    def test_install_checks_fallback_providers_in_threads(self, tmp_path):
+        binary = Binary(
+            name="pytest",
+            binproviders=[
+                UvProvider(install_root=tmp_path / "uv"),
+                PipProvider(install_root=tmp_path / "pip"),
+                EnvProvider(install_root=tmp_path / "env"),
+            ],
+        )
+        checked = set()
+
+        def observe(frame, event, arg):
+            # Observe real provider calls, without replacing discovery, cache
+            # validation, version probes, or any subprocess implementation.
+            if event == "call" and frame.f_code.co_name == "load":
+                provider = frame.f_locals.get("self")
+                if isinstance(provider, BinProvider):
+                    checked.add(provider.name)
+
+        previous = threading.getprofile()
+        threading.setprofile(observe)
+        try:
+            loaded = binary.install()
+        finally:
+            threading.setprofile(previous)
+        assert {"pip", "env"} <= checked
+        assert loaded.loaded_binprovider.name == "env"
+        assert loaded.exec(cmd=["--version"]).returncode == 0
+        assert not (tmp_path / "uv" / "venv").exists()
+        assert not (tmp_path / "pip" / "venv").exists()
+
+    def test_max_version_rejects_and_downgrades_real_installed_package(self, tmp_path):
+        provider = UvProvider(install_root=tmp_path / "uv", postinstall_scripts=True)
+        newer = Binary(
+            name="black",
+            binproviders=[provider],
+            overrides={"uv": {"install_args": ["black==24.4.2"]}},
+        ).install()
+        assert newer.loaded_version == SemVer("24.4.2")
+
+        # The parallel preflight must reuse the higher-priority installation,
+        # even if Env also finds a host binary or projects this managed one.
+        original = provider.model_dump()
+        reused = Binary(
+            name="black",
+            binproviders=[
+                PipProvider(install_root=tmp_path / "unused-pip"),
+                provider,
+                EnvProvider(install_root=tmp_path / "env"),
+            ],
+        ).install()
+        assert reused.loaded_binprovider.name == "uv"
+        assert reused.loaded_version == newer.loaded_version
+        assert reused.loaded_abspath == newer.loaded_abspath
+        assert provider.model_dump() == original
+        assert not (tmp_path / "unused-pip" / "venv").exists()
+
+        pinned = Binary(
+            name="black",
+            binproviders=[provider],
+            min_version=SemVer("23.1.0"),
+            max_version=SemVer("23.1.0"),
+            overrides={"uv": {"install_args": ["black==23.1.0"]}},
+        )
+        with pytest.raises(BinaryLoadError):
+            pinned.load()
+        downgraded = pinned.install()
+        assert downgraded.loaded_version == SemVer("23.1.0")
+        assert downgraded.loaded_abspath == newer.loaded_abspath
+        assert pinned.load().loaded_version == SemVer("23.1.0")
+        assert downgraded.exec(cmd=["--version"]).returncode == 0
+        pinned.overrides = {"uv": {"install_args": ["black==24.4.2"]}}
+        with pytest.raises(BinaryUpdateError, match="max_version"):
+            pinned.update()
+
+    def test_max_version_rejects_existing_env_binary(self):
+        binary = Binary(
+            name="python",
+            binproviders=[EnvProvider()],
+            max_version=SemVer("1.0.0"),
+        )
+        with pytest.raises(BinaryLoadError, match="max_version"):
+            binary.load()
+        with pytest.raises(BinaryInstallError, match="max_version"):
+            binary.install()
+
+    @pytest.mark.parametrize(
+        "installer_provider",
+        [GoGetProvider, BrewProvider, NpmProvider],
+        ids=["go", "brew", "npm"],
+    )
+    def test_env_binary_uses_installer_owner_version_handler(self, installer_provider):
+        installer = installer_provider().INSTALLER_BINARY(install=True)
+        assert installer.loaded_abspath is not None
+        # EnvProvider should discover the real executable and use the owner's
+        # version command, not read an already-populated managed projection.
+        loaded = Binary(
+            name=installer.name,
+            binproviders=[
+                EnvProvider(
+                    PATH=str(installer.loaded_abspath.parent),
+                    install_root=None,
+                    bin_dir=None,
+                ),
+            ],
+        ).load(no_cache=True)
+
+        assert loaded.loaded_binprovider is not None
+        assert loaded.loaded_binprovider.name == "env"
+        assert loaded.loaded_abspath == installer.loaded_abspath
+        assert loaded.loaded_version is not None
+        assert loaded.loaded_version == installer.loaded_version
+        assert (
+            loaded.loaded_binprovider.get_version(
+                loaded.name,
+                quiet=True,
+                no_cache=True,
+            )
+            == loaded.loaded_version
+        )
+
     def test_short_aliases_match_loaded_field_names(self):
         binary = Binary(
             name="python",
             binproviders=[
-                EnvProvider(postinstall_scripts=True, min_release_age=0),
+                EnvProvider(postinstall_scripts=True, min_release_age=3),
             ],
         ).load(no_cache=True)
 
@@ -55,14 +229,14 @@ class TestBinary:
             pip_provider = PipProvider(
                 install_root=Path(tmpdir) / "venv",
                 postinstall_scripts=True,
-                min_release_age=0,
+                min_release_age=3,
             )
             binary = Binary(
                 name="black",
                 binproviders=[env_provider, pip_provider],
                 overrides={"pip": {"install_args": ["black"]}},
                 postinstall_scripts=True,
-                min_release_age=0,
+                min_release_age=3,
             )
 
             overridden_provider = binary.get_binprovider("pip")
@@ -118,11 +292,11 @@ class TestBinary:
         binary = Binary(
             name="python",
             binproviders=[
-                EnvProvider(postinstall_scripts=True, min_release_age=0),
+                EnvProvider(postinstall_scripts=True, min_release_age=3),
             ],
             min_version=SemVer("999.0.0"),
             postinstall_scripts=True,
-            min_release_age=0,
+            min_release_age=3,
         )
 
         with pytest.raises(BinaryLoadError):
@@ -146,11 +320,11 @@ class TestBinary:
                     PipProvider(
                         install_root=venv_path,
                         postinstall_scripts=True,
-                        min_release_age=0,
+                        min_release_age=3,
                     ),
                 ],
                 postinstall_scripts=True,
-                min_release_age=0,
+                min_release_age=3,
                 overrides={"pip": {"install_args": ["black==23.1.0"]}},
             )
             old_installed = old_binary.install()
@@ -165,11 +339,11 @@ class TestBinary:
                     PipProvider(
                         install_root=venv_path,
                         postinstall_scripts=True,
-                        min_release_age=0,
+                        min_release_age=3,
                     ),
                 ],
                 postinstall_scripts=True,
-                min_release_age=0,
+                min_release_age=3,
                 min_version=SemVer("24.0.0"),
             ).install()
             test_machine.assert_shallow_binary_loaded(
@@ -183,11 +357,11 @@ class TestBinary:
                     PipProvider(
                         install_root=venv_path,
                         postinstall_scripts=True,
-                        min_release_age=0,
+                        min_release_age=3,
                     ),
                 ],
                 postinstall_scripts=True,
-                min_release_age=0,
+                min_release_age=3,
                 min_version=SemVer("24.0.0"),
             ).update()
             test_machine.assert_shallow_binary_loaded(
@@ -204,10 +378,10 @@ class TestBinary:
         binary = Binary(
             name="python",
             binproviders=[
-                EnvProvider(postinstall_scripts=True, min_release_age=0),
+                EnvProvider(postinstall_scripts=True, min_release_age=3),
             ],
             postinstall_scripts=True,
-            min_release_age=0,
+            min_release_age=3,
         )
 
         assert binary.install(binproviders=[]) == binary
@@ -231,7 +405,7 @@ class TestBinary:
                 name="black",
                 binproviders=[provider],
                 postinstall_scripts=True,
-                min_release_age=0,
+                min_release_age=3,
                 overrides={"pip": {"install_args": ["black==23.1.0"]}},
             )
 
@@ -251,7 +425,7 @@ class TestBinary:
                     ),
                 ],
                 postinstall_scripts=True,
-                min_release_age=0,
+                min_release_age=3,
                 min_version=SemVer("24.0.0"),
             ).install()
             test_machine.assert_shallow_binary_loaded(
@@ -275,7 +449,7 @@ class TestBinary:
                 name="black",
                 binproviders=providers,
                 postinstall_scripts=True,
-                min_release_age=0,
+                min_release_age=3,
             )
 
             installed = binary.install()
@@ -283,8 +457,8 @@ class TestBinary:
             test_machine.assert_shallow_binary_loaded(installed)
             assert installed.loaded_abspath is not None
             provider = binary.get_binprovider("pip")
-            assert provider.install_root == install_root
-            assert provider.bin_dir == install_root / "venv" / "bin"
+            assert provider.install_root == install_root.resolve()
+            assert provider.bin_dir == install_root.resolve() / "venv" / "bin"
             assert installed.loaded_abspath.parent == provider.bin_dir
 
     def test_binary_dry_run_passes_through_to_provider_without_installing(self):
@@ -292,13 +466,13 @@ class TestBinary:
             provider = PipProvider(
                 install_root=Path(tmpdir) / "venv",
                 postinstall_scripts=True,
-                min_release_age=0,
+                min_release_age=3,
             )
             binary = Binary(
                 name="black",
                 binproviders=[provider],
                 postinstall_scripts=True,
-                min_release_age=0,
+                min_release_age=3,
             )
 
             installed = binary.install(dry_run=True)
@@ -326,11 +500,11 @@ class TestBinary:
                     PipProvider(
                         install_root=venv_path,
                         postinstall_scripts=True,
-                        min_release_age=0,
+                        min_release_age=3,
                     ),
                 ],
                 postinstall_scripts=True,
-                min_release_age=0,
+                min_release_age=3,
                 overrides={"pip": {"install_args": ["black==23.1.0"]}},
             )
             old_installed = old_binary.install()
@@ -342,11 +516,11 @@ class TestBinary:
                     PipProvider(
                         install_root=venv_path,
                         postinstall_scripts=True,
-                        min_release_age=0,
+                        min_release_age=3,
                     ),
                 ],
                 postinstall_scripts=True,
-                min_release_age=0,
+                min_release_age=3,
                 min_version=SemVer("24.0.0"),
             )
             dry_installed = binary.install(dry_run=True)
@@ -368,11 +542,11 @@ class TestBinary:
                     PipProvider(
                         install_root=Path(tmpdir) / "venv",
                         postinstall_scripts=True,
-                        min_release_age=0,
+                        min_release_age=3,
                     ),
                 ],
                 postinstall_scripts=True,
-                min_release_age=0,
+                min_release_age=3,
             )
             installed = binary.install()
             assert installed.is_valid
@@ -386,7 +560,7 @@ class TestBinary:
             npm_provider = NpmProvider(
                 install_root=tmp_path / "npm",
                 postinstall_scripts=True,
-                min_release_age=0,
+                min_release_age=3,
             )
             installed = npm_provider.install("zx")
 
@@ -399,12 +573,12 @@ class TestBinary:
                     UvProvider(
                         install_root=tmp_path / "uv",
                         postinstall_scripts=True,
-                        min_release_age=0,
+                        min_release_age=3,
                     ),
                     npm_provider,
                 ],
                 postinstall_scripts=True,
-                min_release_age=0,
+                min_release_age=3,
             )
 
             removed = binary.uninstall()
@@ -433,7 +607,7 @@ class TestBinary:
             installed = binary.install(
                 dry_run=False,
                 postinstall_scripts=True,
-                min_release_age=0,
+                min_release_age=3,
             )
 
             test_machine.assert_shallow_binary_loaded(installed)

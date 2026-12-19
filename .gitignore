@@ -14,4 +14,8 @@ venv/
 .env
 *.log
 .DS_Store
-uv.lock
+tmp/
+
+/_site/
+
+/docs/vm/node_modules/

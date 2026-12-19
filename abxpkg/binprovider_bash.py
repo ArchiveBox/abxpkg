@@ -4,16 +4,18 @@ __package__ = "abxpkg"
 
 import os
 import shlex
+import sys
+from collections.abc import Mapping
 from pathlib import Path
-from typing import Any, Self
+from typing import Any, ClassVar, Self
 
-from pydantic import Field, TypeAdapter, model_validator
+from pydantic import Field, model_validator
 
+from .base_types import _HOST_BIN_PATH_ADAPTER
 from .base_types import (
-    DEFAULT_LIB_DIR,
+    DEFAULT_ABXPKG_LIB_DIR,
     BinName,
     BinProviderName,
-    HostBinPath,
     InstallArgs,
     PATHStr,
     abxpkg_install_root_default,
@@ -30,13 +32,16 @@ from .logging import format_subprocess_output
 
 # Ultimate fallback when neither the constructor arg nor
 # ``ABXPKG_BASH_ROOT`` nor ``ABXPKG_LIB_DIR`` is set.
-DEFAULT_BASH_ROOT = DEFAULT_LIB_DIR / "bash"
+DEFAULT_BASH_ROOT = DEFAULT_ABXPKG_LIB_DIR / "bash"
+_FALLBACK_VERSION = "0.0.1"
 
 
 class BashProvider(EnvProvider):
     name: BinProviderName = "bash"
     _log_emoji = "🧪"
     INSTALLER_BIN: BinName = "bash"
+    INSTALLER_BINPROVIDERS: ClassVar[tuple[BinProviderName, ...] | None] = ("env",)
+    INVALIDATE_ONLY_ON_UNINSTALL: ClassVar[bool] = False
 
     PATH: PATHStr = ""  # Starts empty; setup_PATH() replaces it with bin_dir only.
     postinstall_scripts: bool | None = Field(default=None, repr=False)
@@ -58,6 +63,8 @@ class BashProvider(EnvProvider):
             "install": "self.default_install_handler",
             "update": "self.default_update_handler",
             "uninstall": "self.default_uninstall_handler",
+            "docs_url": "self.default_docs_url_handler",
+            "search": "self.default_search_handler",
         },
     }
 
@@ -159,7 +166,7 @@ class BashProvider(EnvProvider):
         """Detect a script version, falling back to literal overrides for pure shell shims."""
         try:
             validated_abspath = (
-                TypeAdapter(HostBinPath).validate_python(abspath) if abspath else None
+                _HOST_BIN_PATH_ADAPTER.validate_python(abspath) if abspath else None
             )
             version = super().default_version_handler(
                 bin_name,
@@ -175,8 +182,21 @@ class BashProvider(EnvProvider):
             fallback = self._literal_override_value(bin_name, "version")
             if fallback is not None:
                 return str(fallback)
-            return "0.0.1"
+            return _FALLBACK_VERSION
         return None
+
+    def cached_binary_state_mismatch(
+        self,
+        bin_name: BinName,
+        cached_record: Mapping[str, object],
+    ) -> bool:
+        # A failed version probe can leave the shell fallback cached even
+        # after the executable recovers. Its fingerprint won't change, so
+        # check the binary again unless this version was explicitly declared.
+        return (
+            cached_record.get("loaded_version") == _FALLBACK_VERSION
+            and self._literal_override_value(bin_name, "version") is None
+        )
 
     @remap_kwargs({"packages": "install_args"})
     def default_install_handler(
@@ -197,7 +217,10 @@ class BashProvider(EnvProvider):
         assert install_root is not None
         assert bin_dir is not None
 
-        installer_bin = self.INSTALLER_BINARY(no_cache=no_cache).loaded_abspath
+        installer_bin = self.INSTALLER_BINARY(
+            no_cache=no_cache,
+            install=True,
+        ).loaded_abspath
         assert installer_bin
         proc = self.exec(
             bin_name=installer_bin,
@@ -206,6 +229,7 @@ class BashProvider(EnvProvider):
             timeout=timeout if timeout is not None else self.install_timeout,
             env={
                 **os.environ,
+                "ABXPKG_PYTHON": sys.executable,
                 "INSTALL_ROOT": str(install_root),
                 "BIN_DIR": str(bin_dir),
                 "BASH_INSTALL_ROOT": str(install_root),
@@ -241,7 +265,10 @@ class BashProvider(EnvProvider):
         assert install_root is not None
         assert bin_dir is not None
 
-        installer_bin = self.INSTALLER_BINARY(no_cache=no_cache).loaded_abspath
+        installer_bin = self.INSTALLER_BINARY(
+            no_cache=no_cache,
+            install=True,
+        ).loaded_abspath
         assert installer_bin
         proc = self.exec(
             bin_name=installer_bin,
@@ -250,6 +277,7 @@ class BashProvider(EnvProvider):
             timeout=timeout if timeout is not None else self.install_timeout,
             env={
                 **os.environ,
+                "ABXPKG_PYTHON": sys.executable,
                 "INSTALL_ROOT": str(install_root),
                 "BIN_DIR": str(bin_dir),
                 "BASH_INSTALL_ROOT": str(install_root),
@@ -284,6 +312,7 @@ class BashProvider(EnvProvider):
                 timeout=timeout if timeout is not None else self.install_timeout,
                 env={
                     **os.environ,
+                    "ABXPKG_PYTHON": sys.executable,
                     "INSTALL_ROOT": str(install_root),
                     "BIN_DIR": str(bin_dir),
                     "BASH_INSTALL_ROOT": str(install_root),

@@ -4,26 +4,33 @@
 from __future__ import annotations
 
 import argparse
+import copy
+import hashlib
 import inspect
 import os
-from datetime import datetime, timezone
+import shutil
+import subprocess
+from datetime import UTC, datetime
+from importlib.metadata import version
 from pathlib import Path
 from typing import Any
 
+from abxpkg.base_types import DEFAULT_ABXPKG_LIB_DIR
+from abxpkg.binprovider import DEFAULT_ENV_PATH, BinProvider
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 from markupsafe import Markup
 from pydantic.fields import PydanticUndefined
 
 import abxpkg
-from abxpkg.binprovider import DEFAULT_ENV_PATH, BinProvider
-
 
 SITE_DIR = Path(__file__).resolve().parent
 REPO_ROOT = SITE_DIR.parent
 TEMPLATE_DIR = SITE_DIR
-DEFAULT_OUTPUT_DIR = SITE_DIR
+DEFAULT_OUTPUT_DIR = REPO_ROOT / "_site"
+ASSETS_DIR = SITE_DIR / "css"
 GITHUB_REPO = "https://github.com/ArchiveBox/abxpkg"
 DEFAULT_GITHUB_REF = os.environ.get("ABXPKG_GITHUB_REF", "main")
+HOME_DIR = Path.home()
 
 # Categories for grouping providers on the landing page.
 CATEGORY_FALLBACK = "fallback"
@@ -233,7 +240,8 @@ PROVIDER_METADATA: dict[str, dict[str, Any]] = {
         "summary": (
             "Installs packages via nix profile install using flakes. Set "
             "nix_profile for a custom profile, nix_state_dir for isolated "
-            "state/cache. Default install arg is nixpkgs#<bin_name>."
+            "state/cache. Search results use the explicit official "
+            "nixpkgs-unstable channel archive instead of the host registry."
         ),
         "tags": ["nix", "flakes", "hermetic-support"],
         "source_file": "abxpkg/binprovider_nix.py",
@@ -258,7 +266,7 @@ PROVIDER_METADATA: dict[str, dict[str, Any]] = {
         "category": CATEGORY_BROWSER,
         "summary": (
             "Downloads, unpacks, and caches Chrome Web Store extensions using the "
-            "packaged JS runtime under abxpkg/js/chrome/. The resolved binary path "
+            "packaged chromewebstore_utils.js helper. The resolved binary path "
             "is the unpacked manifest.json."
         ),
         "tags": ["chrome", "extensions"],
@@ -272,7 +280,8 @@ PROVIDER_METADATA: dict[str, dict[str, Any]] = {
         "summary": (
             "Bootstraps @puppeteer/browsers through NpmProvider, then uses its CLI "
             "to install managed browsers. Resolution uses semantic version ordering, "
-            "not lexicographic string sorting."
+            "not lexicographic string sorting. INSTALLER_BINARY is self-bootstrapped "
+            "and does not delegate to the generic cross-provider resolver."
         ),
         "tags": ["browsers", "npm-bootstrap"],
         "source_file": "abxpkg/binprovider_puppeteer.py",
@@ -286,7 +295,8 @@ PROVIDER_METADATA: dict[str, dict[str, Any]] = {
             "Bootstraps playwright via npm, runs playwright install --with-deps, "
             "then symlinks resolved browser executables into bin_dir. Pinning "
             "playwright_root also pins PLAYWRIGHT_BROWSERS_PATH. Defaults euid=0 "
-            "so --with-deps can install system packages."
+            "so --with-deps can install system packages. INSTALLER_BINARY is "
+            "self-bootstrapped and does not delegate to the generic resolver."
         ),
         "tags": ["browsers", "npm-bootstrap", "sudo"],
         "source_file": "abxpkg/binprovider_playwright.py",
@@ -495,6 +505,10 @@ PROVIDER_ENV_VARS: dict[str, list[dict[str, str]]] = {
             "name": "ABXPKG_PLAYWRIGHT_ROOT",
             "description": "Overrides playwright_root AND pins PLAYWRIGHT_BROWSERS_PATH to it.",
         },
+        {
+            "name": "ABXPKG_PLAYWRIGHT_INSTALL_TIMEOUT",
+            "description": "Overrides Playwright browser/dependency install timeout (defaults to 300s).",
+        },
     ],
 }
 
@@ -516,17 +530,47 @@ def _esc(text: str) -> str:
     )
 
 
+def normalize_doc_path(path: Path | str) -> str:
+    text = str(path)
+    home = str(HOME_DIR)
+    if text == home:
+        return "~"
+    if text.startswith(home + os.sep):
+        return "~/" + text[len(home + os.sep) :]
+    return text
+
+
+def normalize_doc_value(value: Any) -> Any:
+    if isinstance(value, Path):
+        return Path(normalize_doc_path(value))
+    if isinstance(value, str):
+        return normalize_doc_path(value)
+    if isinstance(value, list):
+        return [normalize_doc_value(item) for item in value]
+    if isinstance(value, tuple):
+        return tuple(normalize_doc_value(item) for item in value)
+    if isinstance(value, dict):
+        return {
+            normalize_doc_value(key): normalize_doc_value(val)
+            for key, val in value.items()
+        }
+    return value
+
+
 def format_json_value_html(value: Any) -> Markup:
     """Return syntax-highlighted HTML for a provider field default."""
+    value = normalize_doc_value(value)
     if value is None:
         return Markup('<span class="cfg-null">None</span>')
     if isinstance(value, bool):
         cls = "cfg-bool-true" if value else "cfg-bool-false"
-        return Markup(f'<span class="{cls}">{str(value)}</span>')
+        return Markup(f'<span class="{cls}">{value!s}</span>')
     if isinstance(value, (int, float)):
+        if isinstance(value, float) and value.is_integer():
+            value = int(value)
         return Markup(f'<span class="cfg-number">{_esc(str(value))}</span>')
     if isinstance(value, str):
-        value = value.replace(DEFAULT_ENV_PATH, "$PATH")
+        value = value.replace(normalize_doc_path(DEFAULT_ENV_PATH), "$PATH")
         escaped = _esc(value)
         return Markup(f'<span class="cfg-string">&quot;{escaped}&quot;</span>')
     if isinstance(value, Path):
@@ -574,7 +618,10 @@ def describe_annotation(annotation: Any) -> str:
     return s
 
 
-def collect_provider_fields(cls: type[BinProvider]) -> list[dict[str, Any]]:
+def collect_provider_fields(
+    cls: type[BinProvider],
+    instance: BinProvider,
+) -> list[dict[str, Any]]:
     """Return declared per-field metadata for a provider.
 
     Use model-field defaults instead of a live provider instance so the docs
@@ -586,7 +633,10 @@ def collect_provider_fields(cls: type[BinProvider]) -> list[dict[str, Any]]:
         if field.default is not PydanticUndefined:
             value = field.default
         elif field.default_factory is not None:
-            value = "<dynamic>"
+            try:
+                value = getattr(instance, name)
+            except Exception:
+                value = "<dynamic>"
         else:
             value = None
         # Skip noisy derived/mostly-internal base fields.
@@ -607,7 +657,7 @@ def build_provider(cls: type[BinProvider]) -> dict[str, Any]:
     instance = cls()
     short_name = instance.name
     meta = PROVIDER_METADATA.get(short_name, {})
-    fields = collect_provider_fields(cls)
+    fields = collect_provider_fields(cls, instance)
     env_vars = PROVIDER_ENV_VARS.get(short_name, [])
     source_file = meta.get("source_file") or inspect.getfile(cls).split("abxpkg/")[-1]
     source_file = (
@@ -676,19 +726,21 @@ def build_provider(cls: type[BinProvider]) -> dict[str, Any]:
     }
 
 
+def resolve_global_env_vars() -> list[dict[str, str]]:
+    env_vars = copy.deepcopy(GLOBAL_ENV_VARS)
+    resolved_defaults = {
+        "ABXPKG_BINPROVIDERS": ",".join(abxpkg.DEFAULT_PROVIDER_NAMES),
+        "ABXPKG_LIB_DIR": normalize_doc_path(DEFAULT_ABXPKG_LIB_DIR),
+    }
+    for env_var in env_vars:
+        if env_var["name"] in resolved_defaults:
+            env_var["default"] = resolved_defaults[env_var["name"]]
+    return env_vars
+
+
 def collect_providers() -> list[dict[str, Any]]:
-    providers: list[dict[str, Any]] = []
-    seen: set[str] = set()
-    for attrname in sorted(dir(abxpkg)):
-        obj = getattr(abxpkg, attrname)
-        if not inspect.isclass(obj):
-            continue
-        if not issubclass(obj, BinProvider) or obj is BinProvider:
-            continue
-        if obj.__name__ in seen:
-            continue
-        seen.add(obj.__name__)
-        providers.append(build_provider(obj))
+    # Public provider exports load lazily and are not listed by dir(abxpkg).
+    providers = [build_provider(cls) for cls in abxpkg.ALL_PROVIDERS]
 
     category_rank = {name: idx for idx, name in enumerate(CATEGORY_ORDER)}
     providers.sort(
@@ -719,9 +771,30 @@ def group_by_category(providers: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return ordered
 
 
+def copy_assets(output_dir: Path) -> None:
+    target_dir = output_dir / "css"
+    target_dir.mkdir(parents=True, exist_ok=True)
+    for asset in ASSETS_DIR.glob("*.css"):
+        destination = target_dir / asset.name
+        if asset.resolve() == destination.resolve():
+            continue
+        shutil.copy2(asset, destination)
+
+    if (SITE_DIR / "assets").resolve() != (output_dir / "assets").resolve():
+        shutil.copytree(SITE_DIR / "assets", output_dir / "assets", dirs_exist_ok=True)
+
+
 def render_site(output_dir: Path, template_name: str) -> Path:
     providers = collect_providers()
     categories = group_by_category(providers)
+    global_env_vars = resolve_global_env_vars()
+    # Keep the iframe markup, styles, and worker on the same revision when a
+    # visitor reloads after deployment with older VM assets in their cache.
+    vm_assets = ["index.html", "terminal.css", "terminal.js", "worker.js"]
+    vm_version = hashlib.sha256(
+        version("abxpkg").encode()
+        + b"".join((SITE_DIR / "vm" / name).read_bytes() for name in vm_assets),
+    ).hexdigest()[:16]
 
     environment = Environment(
         loader=FileSystemLoader(TEMPLATE_DIR),
@@ -732,24 +805,52 @@ def render_site(output_dir: Path, template_name: str) -> Path:
     template = environment.get_template(template_name)
     html = template.render(
         site={
-            "generated_at": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
+            "generated_at": datetime.now(UTC).strftime("%Y-%m-%d %H:%M UTC"),
+            "vm_version": vm_version,
             "github_repo": GITHUB_REPO,
             "github_ref": DEFAULT_GITHUB_REF,
             "package_version": getattr(abxpkg, "__version__", ""),
             "provider_count": len(providers),
             "field_count": sum(p["field_count"] for p in providers),
             "env_var_count": sum(p["env_var_count"] for p in providers)
-            + len(GLOBAL_ENV_VARS),
+            + len(global_env_vars),
             "providers": providers,
             "categories": categories,
-            "global_env_vars": GLOBAL_ENV_VARS,
+            "global_env_vars": global_env_vars,
         },
     )
 
     output_dir.mkdir(parents=True, exist_ok=True)
     index_path = output_dir / "index.html"
     index_path.write_text(html + "\n", encoding="utf-8")
+    copy_assets(output_dir)
+    shutil.copytree(
+        SITE_DIR / "playground",
+        output_dir / "playground",
+        dirs_exist_ok=True,
+    )
+    (output_dir / "vm").mkdir(exist_ok=True)
+    for asset in vm_assets:
+        (output_dir / "vm" / asset).write_text(
+            (SITE_DIR / "vm" / asset).read_text().replace("__VM_VERSION__", vm_version),
+        )
+    (output_dir / "CNAME").write_text(
+        (SITE_DIR / "CNAME").read_text(),
+        encoding="utf-8",
+    )
     (output_dir / ".nojekyll").write_text("", encoding="utf-8")
+    subprocess.run(
+        [
+            "uv",
+            "run",
+            "--no-project",
+            "python",
+            str(REPO_ROOT / ".github/pages/site.py"),
+            "render",
+            str(output_dir.resolve()),
+        ],
+        check=True,
+    )
     return index_path
 
 

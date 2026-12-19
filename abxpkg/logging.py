@@ -669,7 +669,6 @@ def log_method_call(
         def wrapper(*args: P.args, **kwargs: P.kwargs) -> R:
             method_logger = get_logger(func.__module__)
             func_name = getattr(func, "__name__", type(func).__name__)
-            qualname = _runtime_qualname(func, args, kwargs)
             should_trace = not (
                 func_name.startswith("_")
                 or func_name == "get_binprovider"
@@ -685,6 +684,10 @@ def log_method_call(
             )
             rendered_call: str | None = None
             if should_log_level:
+                # Binary's display name inspects signatures and model fields.
+                # Do that only when the message will actually be emitted;
+                # normal CLI commands still retain trace depth for progress.
+                qualname = _runtime_qualname(func, args, kwargs)
                 rendered_call = _format_method_call(func, args, kwargs)
                 log_with_trace_depth(
                     method_logger,

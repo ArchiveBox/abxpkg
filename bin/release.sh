@@ -4,11 +4,15 @@ set -Eeuo pipefail
 IFS=$'\n\t'
 
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-WORKSPACE_DIR="$(cd "${REPO_DIR}/.." && pwd)"
 cd "${REPO_DIR}"
 
 TAG_PREFIX="v"
 PYPI_PACKAGE="abxpkg"
+REQUIRED_WORKFLOWS=(
+    "release-candidate.yml|Release candidate"
+)
+TESTED_ARTIFACT_NAME_PREFIX="abxpkg-dist"
+REQUIRED_TEST_RUN_ID="${REQUIRED_TEST_RUN_ID:-}"
 
 source_optional_env() {
     if [[ -f "${REPO_DIR}/.env" ]]; then
@@ -20,50 +24,16 @@ source_optional_env() {
 }
 
 repo_slug() {
-    python3 - <<'PY'
-import re
-import subprocess
-
-remote = subprocess.check_output(
-    ['git', 'remote', 'get-url', 'origin'],
-    text=True,
-).strip()
-
-patterns = [
-    r'github\.com[:/](?P<slug>[^/]+/[^/.]+)(?:\.git)?$',
-    r'github\.com/(?P<slug>[^/]+/[^/.]+)(?:\.git)?$',
-]
-
-for pattern in patterns:
-    match = re.search(pattern, remote)
-    if match:
-        print(match.group('slug'))
-        raise SystemExit(0)
-
-raise SystemExit(f'Unable to parse GitHub repo slug from remote: {remote}')
-PY
-}
-
-default_branch() {
-    if [[ -n "${DEFAULT_BRANCH:-}" ]]; then
-        echo "${DEFAULT_BRANCH}"
-        return 0
-    fi
-    if git symbolic-ref refs/remotes/origin/HEAD >/dev/null 2>&1; then
-        git symbolic-ref refs/remotes/origin/HEAD | sed 's#^refs/remotes/origin/##'
-        return 0
+    if [[ -n "${GITHUB_REPOSITORY:-}" ]]; then
+        printf '%s\n' "${GITHUB_REPOSITORY}"
+        return
     fi
 
-    if command -v gh >/dev/null 2>&1; then
-        gh repo view "$(repo_slug)" --json defaultBranchRef --jq '.defaultBranchRef.name'
-        return 0
-    fi
-
-    git remote show origin | sed -n 's/.*HEAD branch: //p'
+    git remote get-url origin | sed -E 's#^git@github\.com:##; s#^https://github\.com/##; s#\.git$##'
 }
 
 current_version() {
-    python3 - <<'PY'
+    uv run --no-cache --no-project python - <<'PY'
 from pathlib import Path
 import re
 
@@ -75,28 +45,8 @@ print(match.group(1))
 PY
 }
 
-bump_version() {
-    python3 - <<'PY'
-from pathlib import Path
-import re
-
-text = Path('pyproject.toml').read_text()
-match = re.search(r'^version = "([^"]+)"$', text, re.MULTILINE)
-if not match:
-    raise SystemExit('Failed to find version in pyproject.toml')
-
-major, minor, patch = [int(part) for part in match.group(1).split('.')]
-next_version = f'{major}.{minor}.{patch + 1}'
-
-Path('pyproject.toml').write_text(
-    re.sub(r'^version = "[^"]+"$', f'version = "{next_version}"', text, count=1, flags=re.MULTILINE)
-)
-print(next_version)
-PY
-}
-
 compare_versions() {
-    python3 - "$1" "$2" <<'PY'
+    uv run --no-cache --no-project python - "$1" "$2" <<'PY'
 import re
 import sys
 
@@ -108,12 +58,7 @@ def parse(version: str) -> tuple[int, int, int, int]:
     return (int(major), int(minor), int(patch), int(rc) if rc is not None else 10_000)
 
 left, right = sys.argv[1], sys.argv[2]
-if parse(left) > parse(right):
-    print('gt')
-elif parse(left) == parse(right):
-    print('eq')
-else:
-    print('lt')
+print('gt' if parse(left) > parse(right) else 'eq' if parse(left) == parse(right) else 'lt')
 PY
 }
 
@@ -121,7 +66,7 @@ latest_release_version() {
     local slug="$1"
     local raw_tags
     raw_tags="$(gh api "repos/${slug}/releases?per_page=100" --jq '.[].tag_name' || true)"
-    RELEASE_TAGS="${raw_tags}" TAG_PREFIX_VALUE="${TAG_PREFIX}" python3 - <<'PY'
+    RELEASE_TAGS="${raw_tags}" TAG_PREFIX_VALUE="${TAG_PREFIX}" uv run --no-cache --no-project python - <<'PY'
 import os
 import re
 
@@ -132,184 +77,283 @@ def parse(version: str) -> tuple[int, int, int, int]:
     major, minor, patch, rc = match.groups()
     return (int(major), int(minor), int(patch), int(rc) if rc is not None else 10_000)
 
-prefix = os.environ.get('TAG_PREFIX_VALUE', '')
-versions = [line.strip() for line in os.environ.get('RELEASE_TAGS', '').splitlines() if line.strip()]
-if prefix:
-    versions = [version[len(prefix):] if version.startswith(prefix) else version for version in versions]
-if not versions:
-    print('')
-else:
-    print(max(versions, key=parse))
+prefix = os.environ['TAG_PREFIX_VALUE']
+versions = [tag.removeprefix(prefix) for tag in os.environ.get('RELEASE_TAGS', '').splitlines()]
+versions = [version for version in versions if parse(version) != (-1, -1, -1, -1)]
+print(max(versions, key=parse) if versions else '')
 PY
 }
 
-wait_for_runs() {
-    local slug="$1"
-    local event="$2"
-    local sha="$3"
-    local label="$4"
-    local runs_json
-    local attempts=0
+latest_pypi_version() {
+    local releases
+    releases="$(curl -fsSL "https://pypi.org/pypi/${PYPI_PACKAGE}/json" | jq -r '.releases | keys[]' || true)"
+    RELEASE_TAGS="${releases}" uv run --no-cache --no-project python - <<'PY'
+import os
+import re
 
-    while :; do
-        runs_json="$(GH_FORCE_TTY=0 GH_PAGER=cat gh run list --repo "${slug}" --event "${event}" --commit "${sha}" --limit 20 --json databaseId,status,conclusion,workflowName)"
-        if [[ "$(jq 'length' <<<"${runs_json}")" -gt 0 ]]; then
-            break
+def parse(version: str) -> tuple[int, int, int, int]:
+    match = re.fullmatch(r'(\d+)\.(\d+)\.(\d+)(?:rc(\d+))?', version)
+    if not match:
+        return (-1, -1, -1, -1)
+    major, minor, patch, rc = match.groups()
+    return (int(major), int(minor), int(patch), int(rc) if rc is not None else 10_000)
+
+versions = [version for version in os.environ.get('RELEASE_TAGS', '').splitlines() if parse(version) != (-1, -1, -1, -1)]
+print(max(versions, key=parse) if versions else '')
+PY
+}
+
+pypi_release_json() {
+    curl -fsSL \
+        -H 'Cache-Control: no-cache, no-store, max-age=0' -H 'Pragma: no-cache' \
+        "https://pypi.org/pypi/${PYPI_PACKAGE}/$1/json?cache_bust=$(date +%s)-${RANDOM}"
+}
+
+pypi_has_release() {
+    local version="$1"
+    pypi_release_json "${version}" | jq -e \
+        --arg wheel "${PYPI_PACKAGE}-${version}-py3-none-any.whl" \
+        --arg sdist "${PYPI_PACKAGE}-${version}.tar.gz" \
+        '([.urls[].filename] | sort) == ([$wheel, $sdist] | sort)' >/dev/null
+}
+
+require_clean_exact_checkout() {
+    local release_sha="$1"
+    local release_branch="$2"
+
+    if [[ ! "${release_sha}" =~ ^[0-9a-f]{40}$ ]]; then
+        echo "RELEASE_SHA must be a full 40-character commit SHA" >&2
+        return 1
+    fi
+    if [[ "$(git rev-parse HEAD)" != "${release_sha}" ]]; then
+        echo "Refusing to release: checkout HEAD does not match RELEASE_SHA ${release_sha}" >&2
+        return 1
+    fi
+    if [[ -n "$(git status --short)" ]]; then
+        echo "Refusing to release from a dirty worktree" >&2
+        return 1
+    fi
+    git fetch --quiet --no-tags origin "+refs/heads/${release_branch}:refs/remotes/origin/${release_branch}"
+    local branch_head
+    branch_head="$(git rev-parse "refs/remotes/origin/${release_branch}")"
+    if [[ "${release_sha}" != "${branch_head}" ]]; then
+        echo "Skipping obsolete release ${release_sha}: current origin/${release_branch} is ${branch_head}" >&2
+        exit 0
+    fi
+}
+
+require_successful_workflows() {
+    local slug="$1"
+    local release_sha="$2"
+    local workflow_spec workflow_file workflow_name runs run_id run
+
+    for workflow_spec in "${REQUIRED_WORKFLOWS[@]}"; do
+        workflow_file="${workflow_spec%%|*}"
+        workflow_name="${workflow_spec#*|}"
+
+        if [[ "${workflow_file}" == "release-candidate.yml" && -n "${REQUIRED_TEST_RUN_ID}" ]]; then
+            run_id="${REQUIRED_TEST_RUN_ID}"
+            run="$(env -u GH_FORCE_TTY GH_PROMPT_DISABLED=1 GH_PAGER=cat NO_COLOR=1 gh run view \
+                "${run_id}" \
+                --repo "${slug}" \
+                --json databaseId,workflowName,headSha,status,conclusion,event)"
+        else
+            runs="$(env -u GH_FORCE_TTY GH_PROMPT_DISABLED=1 GH_PAGER=cat NO_COLOR=1 gh run list \
+                --repo "${slug}" \
+                --workflow "${workflow_file}" \
+                --event push \
+                --commit "${release_sha}" \
+                --limit 10 \
+                --json databaseId,workflowName,headSha,status,conclusion,event)"
+            run="$(jq -c --arg name "${workflow_name}" --arg sha "${release_sha}" '
+                [.[] | select(.workflowName == $name and .headSha == $sha and .event == "push")]
+                | if length == 1 then .[0] else empty end
+            ' <<<"${runs}")"
+            run_id="$(jq -r '.databaseId // empty' <<<"${run}")"
         fi
-        attempts=$((attempts + 1))
-        if [[ "${attempts}" -ge 30 ]]; then
-            echo "Timed out waiting for ${label} workflows to start" >&2
+
+        if [[ -z "${run_id}" || -z "${run}" ]]; then
+            echo "Required workflow ${workflow_name} has no unique push run for ${release_sha}" >&2
             return 1
         fi
-        sleep 10
-    done
-
-    while read -r run_id; do
-        gh run watch "${run_id}" --repo "${slug}" --exit-status
-    done < <(jq -r '.[].databaseId' <<<"${runs_json}")
-}
-
-wait_for_pypi() {
-    local package_name="$1"
-    local expected_version="$2"
-    local attempts=0
-    local published_version
-
-    while :; do
-        published_version="$(curl -fsSL "https://pypi.org/pypi/${package_name}/json" | jq -r '.info.version')"
-        if [[ "${published_version}" == "${expected_version}" ]]; then
-            return 0
-        fi
-        attempts=$((attempts + 1))
-        if [[ "${attempts}" -ge 30 ]]; then
-            echo "Timed out waiting for ${package_name}==${expected_version} on PyPI" >&2
+        if ! jq -e \
+            --arg name "${workflow_name}" \
+            --arg sha "${release_sha}" \
+            '.workflowName == $name and .headSha == $sha and .event == "push" and .status == "completed" and .conclusion == "success"' \
+            <<<"${run}" >/dev/null; then
+            echo "Required workflow ${workflow_name} (${run_id}) is not a successful push run for ${release_sha}: ${run}" >&2
             return 1
         fi
-        sleep 10
+
+        echo "Required workflow passed: ${workflow_name} (${run_id})"
+        if [[ "${workflow_file}" == "release-candidate.yml" ]]; then
+            REQUIRED_TEST_RUN_ID="${run_id}"
+        fi
     done
 }
 
-run_checks() {
-    uv sync --all-extras --all-groups --no-cache --upgrade
-    uv run prek run --all-files
-    uv build
-}
-
-validate_release_state() {
+download_tested_artifacts() {
     local slug="$1"
-    local branch="$2"
-    local current latest relation
+    local release_sha="$2"
+    local version="$3"
+    local run_id="$4"
 
-    if [[ "$(git branch --show-current)" != "${branch}" ]]; then
-        echo "Skipping release-state validation on non-default branch $(git branch --show-current)"
-        return 0
-    fi
-
-    current="$(current_version)"
-    latest="$(latest_release_version "${slug}")"
-    if [[ -z "${latest}" ]]; then
-        echo "No published releases found for ${slug}; release state is valid"
-        return 0
-    fi
-
-    relation="$(compare_versions "${current}" "${latest}")"
-    if [[ "${relation}" == "lt" ]]; then
-        echo "Current version ${current} is behind latest published version ${latest}" >&2
+    if [[ -z "${run_id}" ]]; then
+        echo "Required test workflow run ID is missing" >&2
         return 1
     fi
 
-    echo "Release state is valid: local=${current} latest=${latest}"
+    rm -rf "${REPO_DIR}/dist"
+    mkdir -p "${REPO_DIR}/dist"
+    env -u GH_FORCE_TTY GH_PROMPT_DISABLED=1 GH_PAGER=cat NO_COLOR=1 gh run download \
+        "${run_id}" \
+        --repo "${slug}" \
+        --name "${TESTED_ARTIFACT_NAME_PREFIX}-${release_sha}" \
+        --dir "${REPO_DIR}/dist"
+
+    RELEASE_VERSION="${version}" uv run --no-cache --no-project python - <<'PY'
+from hashlib import sha256
+from pathlib import Path
+import os
+
+dist = Path("dist")
+version = os.environ["RELEASE_VERSION"]
+checksum_path = dist / "SHA256SUMS"
+if not checksum_path.is_file():
+    raise SystemExit("Tested artifact is missing SHA256SUMS")
+
+expected = {}
+for line in checksum_path.read_text().splitlines():
+    digest, separator, filename = line.partition("  ")
+    if not separator or len(digest) != 64 or not filename:
+        raise SystemExit(f"Invalid checksum line: {line!r}")
+    expected[filename] = digest
+
+artifacts = sorted(path for path in dist.iterdir() if path.name != "SHA256SUMS")
+wheel = [path for path in artifacts if path.name.startswith(f"abxpkg-{version}") and path.suffix == ".whl"]
+sdist = [path for path in artifacts if path.name == f"abxpkg-{version}.tar.gz"]
+if len(wheel) != 1 or len(sdist) != 1 or set(expected) != {wheel[0].name, sdist[0].name}:
+    raise SystemExit(f"Unexpected tested distributions: {[path.name for path in artifacts]}")
+
+for artifact in artifacts:
+    actual = sha256(artifact.read_bytes()).hexdigest()
+    if actual != expected[artifact.name]:
+        raise SystemExit(f"Checksum mismatch for {artifact.name}")
+PY
+}
+
+publish_artifacts() {
+    local version="$1"
+    local artifacts=()
+
+    shopt -s nullglob
+    artifacts+=("${REPO_DIR}/dist/${PYPI_PACKAGE}-${version}"*)
+    shopt -u nullglob
+
+    if [[ "${#artifacts[@]}" -eq 0 ]]; then
+        echo "Missing build artifacts for ${PYPI_PACKAGE}==${version}" >&2
+        return 1
+    fi
+    if pypi_has_release "${version}"; then
+        echo "${PYPI_PACKAGE} ${version} already published on PyPI"
+    else
+        uv publish --no-cache --trusted-publishing always "${artifacts[@]}"
+    fi
 }
 
 create_release() {
     local slug="$1"
     local version="$2"
+    local release_sha="$3"
+
     if gh release view "${TAG_PREFIX}${version}" --repo "${slug}" >/dev/null 2>&1; then
         echo "GitHub release ${TAG_PREFIX}${version} already exists"
-        return 0
+        return
     fi
     gh release create "${TAG_PREFIX}${version}" \
         --repo "${slug}" \
-        --target "$(git rev-parse HEAD)" \
+        --target "${release_sha}" \
         --title "${TAG_PREFIX}${version}" \
         --generate-notes
 }
 
-publish_artifacts() {
-    local version="$1"
-    local pypi_token="${UV_PUBLISH_TOKEN:-${PYPI_TOKEN:-${PYPI_PAT_SECRET:-}}}"
+verify_release_outputs() {
+    local slug="$1"
+    local version="$2"
+    local release_sha="$3"
+    local release_target release_json
 
-    if curl -fsSL "https://pypi.org/pypi/${PYPI_PACKAGE}/json" | jq -e --arg version "${version}" '.releases[$version] | length > 0' >/dev/null 2>&1; then
-        echo "${PYPI_PACKAGE} ${version} already published on PyPI"
-    else
-        if [[ -n "${pypi_token}" ]]; then
-            UV_PUBLISH_TOKEN="${pypi_token}" uv publish --username=__token__ dist/*
-        else
-            echo "Missing PyPI credentials: set UV_PUBLISH_TOKEN or PYPI_TOKEN" >&2
-            return 1
-        fi
-    fi
+    release_target="$(git ls-remote origin "refs/tags/${TAG_PREFIX}${version}" | cut -f1)"
+    [[ "${release_target}" == "${release_sha}" ]] || {
+        echo "Release tag ${TAG_PREFIX}${version} does not target ${release_sha}" >&2
+        return 1
+    }
 
-    wait_for_pypi "${PYPI_PACKAGE}" "${version}"
+    release_json="$(gh release view "${TAG_PREFIX}${version}" --repo "${slug}" --json tagName,targetCommitish,assets)"
+    jq -e \
+        --arg tag "${TAG_PREFIX}${version}" \
+        --arg sha "${release_sha}" \
+        --arg wheel "${PYPI_PACKAGE}-${version}-py3-none-any.whl" \
+        --arg sdist "${PYPI_PACKAGE}-${version}.tar.gz" \
+        '
+          .tagName == $tag and
+          .targetCommitish == $sha and
+          ([.assets[].name] | sort) == ([$wheel, $sdist, "SHA256SUMS"] | sort)
+        ' <<<"${release_json}" >/dev/null
 }
 
 main() {
-    local slug branch version latest relation
+    local slug release_sha release_branch version latest pypi_latest relation release_target github_release_exists
 
     source_optional_env
     slug="$(repo_slug)"
-    branch="$(default_branch)"
-
-    if [[ "${GITHUB_EVENT_NAME:-}" == "push" ]]; then
-        validate_release_state "${slug}" "${branch}"
-        return 0
-    fi
-
-    if [[ "$(git branch --show-current)" != "${branch}" ]]; then
-        echo "Release must run from ${branch}, found $(git branch --show-current)" >&2
-        return 1
-    fi
+    release_sha="${RELEASE_SHA:-$(git rev-parse HEAD)}"
+    release_branch="${RELEASE_BRANCH:-main}"
+    require_clean_exact_checkout "${release_sha}" "${release_branch}"
 
     version="$(current_version)"
     latest="$(latest_release_version "${slug}")"
-    if [[ -z "${latest}" ]]; then
-        relation="gt"
-    else
+    pypi_latest="$(latest_pypi_version)"
+    if [[ -n "${pypi_latest}" && ( -z "${latest}" || "$(compare_versions "${pypi_latest}" "${latest}")" == "gt" ) ]]; then
+        latest="${pypi_latest}"
+    fi
+    relation="gt"
+    if [[ -n "${latest}" ]]; then
         relation="$(compare_versions "${version}" "${latest}")"
     fi
 
+    if [[ "${relation}" == "lt" ]]; then
+        echo "Current version ${version} is behind latest published version ${latest}" >&2
+        return 1
+    fi
+
+    github_release_exists=false
+    release_target="$(git ls-remote origin "refs/tags/${TAG_PREFIX}${version}" | cut -f1)"
+    if gh release view "${TAG_PREFIX}${version}" --repo "${slug}" >/dev/null 2>&1; then
+        github_release_exists=true
+    fi
     if [[ "${relation}" == "eq" ]]; then
-        version="$(bump_version)"
-        run_checks
-
-        git add -A
-        git commit -m "release: ${TAG_PREFIX}${version}"
-        git push origin "${branch}"
-
-        wait_for_runs "${slug}" push "$(git rev-parse HEAD)" "push"
-    elif [[ "${relation}" == "gt" ]]; then
-        if [[ -n "$(git status --short)" ]]; then
-            echo "Refusing to publish existing unreleased version ${version} with a dirty worktree" >&2
+        if [[ "${github_release_exists}" != true || -z "${release_target}" ]]; then
+            echo "${PYPI_PACKAGE} ${version} is already reserved but its release outputs are incomplete; bump the version after fixing the release" >&2
             return 1
         fi
-        run_checks
-        wait_for_runs "${slug}" push "$(git rev-parse HEAD)" "push"
-    else
-        echo "Current version ${version} is behind latest GitHub release ${latest}" >&2
-        return 1
+        verify_release_outputs "${slug}" "${version}" "${release_target}"
+        echo "${PYPI_PACKAGE} ${version} is already completely released; nothing to publish"
+        return
     fi
 
+    require_successful_workflows "${slug}" "${release_sha}"
+    download_tested_artifacts "${slug}" "${release_sha}" "${version}" "${REQUIRED_TEST_RUN_ID}"
+    create_release "${slug}" "${version}" "${release_sha}"
     publish_artifacts "${version}"
-    create_release "${slug}" "${version}"
+    gh release upload "${TAG_PREFIX}${version}" --repo "${slug}" \
+        "${REPO_DIR}"/dist/abxpkg-*.whl \
+        "${REPO_DIR}"/dist/abxpkg-*.tar.gz \
+        "${REPO_DIR}"/dist/SHA256SUMS \
+        --clobber
 
-    latest="$(latest_release_version "${slug}")"
-    relation="$(compare_versions "${latest}" "${version}")"
-    if [[ "${relation}" != "eq" ]]; then
-        echo "GitHub release version mismatch: expected ${version}, got ${latest}" >&2
-        return 1
-    fi
-
-    echo "Released ${PYPI_PACKAGE} ${version}"
+    verify_release_outputs "${slug}" "${version}" "${release_sha}"
+    echo "Released ${PYPI_PACKAGE} ${version} from ${release_sha}"
 }
 
 main "$@"

@@ -1,0 +1,9 @@
+**
+!pyproject.toml
+!hatch_build.py
+!README.md
+!LICENSE
+!abxpkg/
+!abxpkg/**
+**/__pycache__
+!docs/vm/*.crt

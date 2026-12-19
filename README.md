@@ -1,4 +1,5 @@
-<h1><a href="https://archivebox.github.io/abxpkg/"><code>abxpkg</code></a> &nbsp; &nbsp; &nbsp; &nbsp; 📦  <small><code>apt</code>&nbsp; <code>brew</code>&nbsp; <code>pip</code>&nbsp; <code>uv</code>&nbsp; <code>npm</code>&nbsp; <code>pnpm</code>&nbsp; <code>yarn</code>&nbsp; <code>bun</code>&nbsp; <code>deno</code>&nbsp; <code>cargo</code>&nbsp; <code>gem</code>&nbsp; <code>goget</code>&nbsp; <code>nix</code>&nbsp; <code>docker</code>&nbsp; <code>bash</code>&nbsp; <code>puppeteer</code>&nbsp; <code>playwright</code>&nbsp; <code>chromewebstore</code>&nbsp; <code>ansible</code>&nbsp; <code>pyinfra</code></small><br/><sub>Simple Python interfaces for package managers + installed binaries.</sub></h1>
+<h1><a href="https://abxpkg.archivebox.io"><code>abxpkg</code></a> &nbsp; &nbsp; &nbsp; &nbsp; 📦  <small><code>apt</code>&nbsp; <code>brew</code>&nbsp; <code>pip</code>&nbsp; <code>uv</code>&nbsp; <code>npm</code>&nbsp; <code>pnpm</code>&nbsp; <code>yarn</code>&nbsp; <code>bun</code>&nbsp; <code>deno</code>&nbsp; <code>cargo</code>&nbsp; <code>gem</code>&nbsp; <code>goget</code>&nbsp; <code>nix</code>&nbsp; <code>docker</code>&nbsp; <code>bash</code>&nbsp; <code>puppeteer</code>&nbsp; <code>playwright</code>&nbsp; <code>chromewebstore</code>&nbsp; <code>ansible</code>&nbsp; <code>pyinfra</code></small>
+<br/><sub>All-in-one multi-package manager CLI + Python API.</sub></h1>
 <br/>
 
 [![PyPI][pypi-badge]][pypi]
@@ -10,27 +11,49 @@
 
 <br/>
 
-**It's an ORM for your package managers, providing nice python types for packages + installers.**  
+**Use `abxpkg` to detect & auto-install dependencies at runtime, serialize your dependencies to DB/config, and manage bins across many ecosystems.**  
   
 **This is a [Python library](https://pypi.org/project/abxpkg/) and all-in-one CLI for managing packages locally with a variety of package managers.**  
 It's designed for when you have to detect or install binary or source dependencies at runtime.
 
 Stop distributing your apps via `curl | sh`! Instead you can bake package installation into your app, or use our `uv`-style [`abxpkg run --script`](https://github.com/ArchiveBox/abxpkg/#shebang-line-in-scripts) shebang headers to auto-install dependencies for you.
 
-
+<!--
 ```bash
-pip install abxpkg
-
+ABXPKG_INSTALL_TEST="$(mktemp -d)"
+trap 'rm -rf "$ABXPKG_INSTALL_TEST"' EXIT
+export ABXPKG_LIB_DIR="$ABXPKG_INSTALL_TEST/lib"
+uv venv --python 3.12 "$ABXPKG_INSTALL_TEST/.venv"
+. "$ABXPKG_INSTALL_TEST/.venv/bin/activate"
+cd "$ABXPKG_INSTALL_TEST"
+```
+-->
+<!--pytest-codeblocks:cont-->
+```bash
+pip install abxpkg    # uv tool install abxpkg
 abxpkg --version
 ```
 
 ```python
-from abxpkg import Binary, npm
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from abxpkg import Binary, env, npm, brew
 
-curl = Binary(name="curl").load()
-print(curl.abspath, curl.version, curl.exec(cmd=["--version"]))
+prettier = env.load('prettier') or npm.install('prettier') or brew.install('prettier')
+# or equivalent:
+prettier = Binary(name='prettier', binproviders=[env, npm, brew]).install()
 
-npm.install("puppeteer")
+print(prettier.abspath, prettier.version)
+# ~/.cache/abx/lib/npm/bin/prettier 2.2.1
+
+with TemporaryDirectory() as temp_dir:
+    example = Path(temp_dir) / 'example.js'
+    example.write_text('const answer=42\n')
+    prettier.exec(cmd=['--write', str(example)])
+
+# Search a provider's package index for matches:
+matches = npm.search('puppeteer')   # -> list[Binary] with name + install_args populated
+assert isinstance(matches, list)
 ```
 
 > 📦 Provides consistent interfaces for runtime dependency resolution & installation across multiple package managers & OSs
@@ -48,23 +71,18 @@ npm.install("puppeteer")
 <br/>
 
 ```python
-from abxpkg import Binary, apt, brew, pip, npm, env
+from abxpkg import Binary, apt, brew, docker, env, npm, pip, playwright, pnpm, puppeteer, uv
 
 # Provider singletons are available as simple imports — no manual instantiation needed
 dependencies = [
     Binary(name='curl',       binproviders=[env, apt, brew]),
     Binary(name='yt-dlp',     binproviders=[env, pip, uv, apt, brew]),
     Binary(name='playwright', binproviders=[env, npm, pnpm]),
-    Binary(name='chromium',   binproviders=[playwright, puppeteer, apt]),
-    Binary(name='postgres',   binproviders=[docker, env, apt, brew]),
+    Binary(name='chromium',   binproviders=[env, playwright, puppeteer, apt]),
+    Binary(name='postgres',   binproviders=[env, docker, apt, brew]),
 ]
-for binary in dependencies:
-    binary = binary.install()
-
-    print(binary.abspath, binary.version, binary.binprovider, binary.is_valid, binary.sha256, binary.mtime)
-    # Path(...) SemVer(...) EnvProvider()/AptProvider()/BrewProvider()/PipProvider()/NpmProvider() True '<sha256>' 1712890123456789000
-
-    binary.exec(cmd=['--version'])   # curl 7.81.0 (x86_64-apple-darwin23.0) libcurl/7.81.0 ...
+assert dependencies[0].binproviders == [env, apt, brew]
+assert dependencies[1].binproviders == [env, pip, uv, apt, brew]
 ```
 
 <br/>
@@ -86,25 +104,83 @@ for binary in dependencies:
 
 ### Install
 
+<!--
+```bash
+ABXPKG_PIP_INSTALL_TEST="$(mktemp -d)"
+trap 'rm -rf "$ABXPKG_PIP_INSTALL_TEST"' EXIT
+export ABXPKG_LIB_DIR="$ABXPKG_PIP_INSTALL_TEST/lib"
+uv venv --python 3.12 "$ABXPKG_PIP_INSTALL_TEST/.venv"
+. "$ABXPKG_PIP_INSTALL_TEST/.venv/bin/activate"
+cd "$ABXPKG_PIP_INSTALL_TEST"
+```
+-->
+<!--pytest-codeblocks:cont-->
 ```bash
 pip install abxpkg
-# or
-uv tool add abxpkg
+abxpkg --version
+```
+
+Or install the isolated CLI tool:
+
+<!--
+```bash
+ABXPKG_TOOL_INSTALL_TEST="$(mktemp -d)"
+trap 'rm -rf "$ABXPKG_TOOL_INSTALL_TEST"' EXIT
+export ABXPKG_LIB_DIR="$ABXPKG_TOOL_INSTALL_TEST/lib"
+export UV_TOOL_DIR="$ABXPKG_TOOL_INSTALL_TEST/tools"
+export UV_TOOL_BIN_DIR="$ABXPKG_TOOL_INSTALL_TEST/bin"
+export PATH="$UV_TOOL_BIN_DIR:$PATH"
+export UV_PYTHON=3.12
+cd "$ABXPKG_TOOL_INSTALL_TEST"
+```
+-->
+<!--pytest-codeblocks:cont-->
+```bash
+uv tool install abxpkg
+abxpkg --version
 ```
 
 ### CLI
 
 Installing `abxpkg` also provides an `abxpkg` CLI entrypoint:
 
+<!--
+```bash
+ABXPKG_CLI_TEST="$(mktemp -d)"
+trap 'rm -rf "$ABXPKG_CLI_TEST"' EXIT
+export ABXPKG_LIB_DIR="$ABXPKG_CLI_TEST/lib"
+export ABXPKG_BINPROVIDERS="env,pip"
+abxpkg() { uv run --project "$PWD" abxpkg "$@"; }
+```
+-->
+<!--pytest-codeblocks:cont-->
 ```bash
 abxpkg --version
 abxpkg version
 abxpkg list
 
 abxpkg install yt-dlp
+abxpkg load yt-dlp
+abxpkg env yt-dlp
+abxpkg activate yt-dlp
 abxpkg update yt-dlp
 abxpkg uninstall yt-dlp
-abxpkg load yt-dlp
+```
+
+<!--pytest-codeblocks:cont-->
+<!--
+```bash
+test ! -e "$ABXPKG_LIB_DIR/env/bin/yt-dlp"
+test ! -e "$ABXPKG_LIB_DIR/pip/bin/yt-dlp"
+```
+-->
+
+Search package indexes:
+
+<!-- pytest.mark.live_required -->
+```bash
+abxpkg search chromium                          # search all providers in parallel
+abxpkg --binproviders=apt,npm,brew search node  # restrict to specific providers
 ```
 
 `abxpkg --version` and `abxpkg version` stream the package version first, then a host/env summary line, then one section per selected provider showing its current resolved runtime state (`INSTALLER_BINARY`, `PATH`, `ENV`, `install_root`, `bin_dir`, and any active cached dependency / installed binaries).
@@ -127,51 +203,29 @@ abxpkg --binproviders=pip,brew run pip show black # restrict provider resolution
 abxpkg --binproviders=pip --install run yt-dlp    # load first, then install via selected providers if needed
 abxpkg --binproviders=pip --update  run yt-dlp    # ensure the binary is available, then update before exec
 abxpkg --binproviders=pip --no-cache --install run yt-dlp  # bypass cached/current-state checks during resolution + install
+
+abxpkg env yt-dlp                                 # print dotenv-style KEY=value lines for yt-dlp's runtime env
+abxpkg --binproviders=pip env --install black     # install if needed, then print the runtime env in .env format
+eval "$(abxpkg --binproviders=pip activate black)" # emit bash export lines and apply them to the current shell
+abxpkg activate --fish black | source             # emit fish set -x lines and source them into fish
+eval "$(abxpkg --binproviders=pip activate --zsh black)" # emit zsh export lines
 ```
 
-abxpkg options (e.g. `--binproviders`, `--lib`, `--install`, `--update`, `--no-cache`) must appear before the `run` subcommand; every argument after the binary name is forwarded verbatim to the underlying binary. `run` exits with the child's exit code, passes its `stdout`/`stderr` through unbuffered, and routes any abxpkg install/load logs to `stderr` only — no headers, no footers, no parsing.
+`abxpkg env` resolves binaries the same way as `run`, then prints the runtime env as dotenv-style `KEY=value` lines. `abxpkg activate` emits a short usage comment plus shell-specific activation commands: bash by default, `--zsh` for zsh `export KEY=value`, and `--fish` for fish `set -x KEY VALUE`.
+
+abxpkg options (e.g. `--binproviders`, `--lib`, `--install`, `--update`, `--no-cache`) must appear before the `run` subcommand; every argument after the binary name is forwarded verbatim to the underlying binary. The same install/update flags also apply to `env` / `activate`. `run` exits with the child's exit code, passes its `stdout`/`stderr` through unbuffered, and routes any abxpkg install/load logs to `stderr` only — no headers, no footers, no parsing.
 
 #### `abx`: auto-install-and-run shortcut
 
 Think `npx` / `uvx` / `pipx run` — but for **every** package manager abxpkg supports. `abx` is a thin alias for `abxpkg --install run ...`: it resolves the binary via the configured providers, installs it if missing, then execs it with the forwarded arguments.
 
 ```bash
-abx yt-dlp --help                               # auto-install (if needed) and run yt-dlp
-abx --update yt-dlp --help                      # ensure the binary is available, then update before running
-abx --binproviders=env,uv,pip,apt,brew yt-dlp   # restrict provider resolution
+abx --binproviders=env python3 --version        # run an existing host binary through the same resolution path
+abx --binproviders=env python3 -c 'print("abx works")'
 ```
 
 Options before the binary name (`--lib`, `--binproviders`, `--dry-run`, `--debug`, `--no-cache`, `--update`) are forwarded to `abxpkg`; everything after the binary name is forwarded to the binary itself.
 
-#### Shebang Line in Scripts
-
-Inspired by [`uv`'s inline script metadata](https://docs.astral.sh/uv/guides/scripts/#declaring-script-dependencies), `abxpkg` lets you declare **arbitrary package dependencies** at the top of any script using a `/// script` metadata block.
-
-```javascript
-#!/usr/bin/env -S abxpkg run --script node
-
-// /// script
-// dependencies = [
-//     {name = "node", binproviders = ["env", "apt", "brew"], min_version = "22.0.0"},
-//     {name = "playwright", binproviders = ["pnpm", "npm"]},
-//     {name = "chromium", binproviders = ["playwright", "puppeteer", "apt"], min_version = "131.0.0"},
-// ]
-// [tool.abxpkg]
-// ABXPKG_POSTINSTALL_SCRIPTS = true
-// ///
-
-const { chromium } = require('playwright');
-
-(async () => {
-    const browser = await chromium.launch();
-    const page = await browser.newPage();
-    await page.goto('https://example.com');
-    console.log(await page.title());
-    await browser.close();
-})();
-```
-
-The metadata parser is comment-syntax-agnostic — it looks for `/// script` and `///` delimiters and strips the first whitespace-delimited token from each line, so `#`, `//`, `--`, `;`, and any other single-token comment prefix all work.
 
 #### Per-`Binary` / per-`BinProvider` options as CLI flags
 
@@ -185,12 +239,13 @@ abxpkg --install-root=/tmp/yt-dlp-root --bin-dir=/tmp/yt-dlp-bin install yt-dlp
 abxpkg --overrides='{"pip":{"install_args":["yt-dlp[default]"]}}' install yt-dlp
 abxpkg --install-timeout=600 --version-timeout=20 --euid=1000 install yt-dlp
 abxpkg --global install yt-dlp
-abx --min-version=2024.1.1 --min-release-age=0 yt-dlp --help
+abx --min-version=2024.1.1 --min-release-age=3 yt-dlp --help
 ```
 
 | Flag | Type | Meaning |
 | --- | --- | --- |
 | `--min-version=SEMVER` | `str` | Minimum acceptable version (set on `Binary.min_version`). |
+| `--max-version=SEMVER` | `str` | Maximum acceptable version (set on `Binary.max_version`). |
 | `--postinstall-scripts[=BOOL]` | `bool` | Allow post-install scripts. Bare `--postinstall-scripts` = `True`. Providers that can't disable them warn-and-ignore. |
 | `--min-release-age=DAYS` | `float` | Minimum days since publication. Non-supporting providers warn-and-ignore. |
 | `--no-cache[=BOOL]` | `bool` | Skip cached/current-state checks and force fresh install/update/load probes. Bare `--no-cache` = `True`. |
@@ -217,13 +272,8 @@ env ABXPKG_BINPROVIDERS=env,uv,pip,apt,brew abxpkg install yt-dlp
 #### Customize where installed packages are located
 
 ```bash
-abxpkg --lib=~/my-abx-lib install yt-dlp        # pin a custom provider-rooted library dir
-abxpkg --lib=./vendor install yt-dlp            # store all packages under $PWD/vendor
-abxpkg --lib=/tmp/abxlib install yt-dlp         # store all packages under /tmp/abxlib
-abxpkg --global install yt-dlp                  # alias for --lib=None (use provider-native global mode where supported)
-
-# or
-env ABXPKG_LIB_DIR=/any/dir/path abxpkg install yt-dlp
+abxpkg --lib=./vendor/abxpkg --binproviders=env load python3
+env ABXPKG_LIB_DIR=./vendor/abxpkg abxpkg --binproviders=env load python3
 ```
 
 #### Run in "dry mode" to see what commands will do before executing
@@ -235,6 +285,48 @@ env ABXPKG_DRY_RUN=1 abxpkg install some-dangerous-package
 ```
 
 CLI result lines are written to `stdout`. Progress logging is written to `stderr` at `INFO` by default. Enable DEBUG logging with `ABXPKG_DEBUG=1` or `--debug`.
+
+<br/>
+
+---
+
+<br/>
+
+## Shebang Line in Scripts
+
+⚡️ Inspired by [`uv`'s inline script metadata](https://docs.astral.sh/uv/guides/scripts/#declaring-script-dependencies), `abxpkg` lets you declare **arbitrary package dependencies** at the top of any script.  
+It will automatically fetch, install, and make the packages available to your script across a wide variety of languages.
+
+
+```javascript
+#!/usr/bin/env -S abxpkg run --script node
+
+// /// script
+// dependencies = [
+//     {name = "node", binproviders = ["env", "apt", "brew"], min_version = "22.0.0"},
+//     {name = "playwright", binproviders = ["env", "pnpm", "npm"], install_args = ["playwright@next"]},
+//     {name = "chromium", binproviders = ["env", "playwright", "puppeteer", "apt"], min_version = "131.0.0"},
+// ]
+// [tool.abxpkg]
+// ABXPKG_POSTINSTALL_SCRIPTS = true
+// ///
+
+const { chromium } = require('playwright');
+
+(async () => {
+    const browser = await chromium.launch();
+    const page = await browser.newPage();
+    await page.goto('https://example.com');
+    console.log(await page.title());
+    await browser.close();
+})();
+```
+
+<i><code>&lt;30ms</code> cold-start overhead once cached.</i>
+
+The metadata parser is comment-syntax-agnostic — it looks for `/// script` and `///` delimiters and strips the first whitespace-delimited token from each line, so `#`, `//`, `--`, `;`, and any other single-token comment prefix all work.
+
+---
 
 <br/>
 
@@ -257,7 +349,7 @@ These are instantiated on first access and cached for reuse. If you need custom 
 from pathlib import Path
 from abxpkg import PipProvider
 
-custom_pip = PipProvider(install_root=Path("/tmp/abxpkg-pip"), min_release_age=0)
+custom_pip = PipProvider(install_root=Path("/tmp/abxpkg-pip"), min_release_age=3)
 ```
 
 Use the `Binary` class to declare a package that can be installed by one of several ordered providers, with an optional version floor:
@@ -267,14 +359,18 @@ from abxpkg import Binary, SemVer, env, brew
 
 curl = Binary(
     name="curl",
-    min_version=SemVer("8.0.0"),
+    min_version=SemVer("7.0.0"),
     binproviders=[env, brew],
 ).install()
 ```
 
-`min_version` is enforced after a provider resolves or installs a binary — provider discovery can still succeed, but the final `Binary` is rejected if the loaded version is below the floor. Use `min_version=None` to disable the check.
+`min_version` and `max_version` are inclusive bounds enforced after a provider resolves or installs a binary, including cached requests. A `None` bound is unconstrained. Set both to the same SemVer to require an exact version. Provider-specific `install_args` still select the package to install; they do not constrain an already-installed binary. For example, pair `min_version="2.5.8", max_version="2.5.8"` with `overrides={"uv": {"install_args": ["opendataloader-pdf==2.5.8"]}}` to reject an existing newer version and install the declared pin. Bounds validate the result; they do not choose an upper-bounded package version for the package manager.
 
 Pass `no_cache=True` to `load()` / `install()` / `update()` / `uninstall()` when you want to bypass cached/current-state checks. For `install()`, `no_cache=True` skips the initial `load()` check and forces a fresh install path. The equivalent CLI and env controls are `--no-cache` and `ABXPKG_NO_CACHE=1`.
+
+For maintainers: [provider caching design and history](docs/provider-caching.md) explains why ownership, absolute paths, runtime environments and cache validation must remain distinct.
+
+Provider installer binaries resolve lazily through the active provider chain. `INSTALLER_BINARY()` only resolves an existing installer; pass `install=True` to allow bootstrapping a missing installer. Package install/update operations explicitly enable bootstrap when needed, using the provider's installer dependencies and the same `ABXPKG_LIB_DIR` / `--lib` / `--global` settings. `no_cache=True` requests fresh discovery and does not enable installation.
 
 #### Advanced Usage
 
@@ -307,17 +403,9 @@ class YtdlpBinary(Binary):
     }
 
 
-ytdlp = YtdlpBinary().install()
-print(ytdlp.binprovider)    # EnvProvider(...) / PipProvider(...) / AptProvider(...) / CustomBrewProvider(...)
-print(ytdlp.abspath)        # Path(...)
-print(ytdlp.version)        # SemVer(...)
-print(ytdlp.is_valid)       # True
-
-# Lifecycle actions preserve the Binary type and refresh/clear loaded metadata as needed
-ytdlp = ytdlp.update()
-assert ytdlp.is_valid
-ytdlp = ytdlp.uninstall()
-assert ytdlp.abspath is None and ytdlp.version is None
+ytdlp = YtdlpBinary()
+assert [provider.name for provider in ytdlp.binproviders] == ['env', 'pip', 'apt', 'custom_brew']
+assert ytdlp.overrides['pip']['install_args'] == ['yt-dlp[default,curl-cffi]']
 ```
 
 </details>
@@ -326,18 +414,19 @@ assert ytdlp.abspath is None and ytdlp.version is None
 <summary><h4>Use <code>Binary</code> objects as a stable typed interface to interact with installed packages</h4></summary>
 
 ```python
-from abxpkg import Binary, apt, brew, env
+from abxpkg import Binary, env
 
-# Use providers directly for package manager operations
-apt.install('wget')
-print(apt.PATH, apt.get_abspaths('wget'), apt.get_version('wget'))
+# Use providers directly for host binary discovery
+python = env.load('python3')
+assert python and python.is_valid
+print(env.PATH, env.get_abspaths('python3'), env.get_version('python3'))
 
 # our Binary API provides a nice type-checkable, validated, serializable handle
-ffmpeg = Binary(name='ffmpeg', binproviders=[env, apt, brew]).load()
-print(ffmpeg)                       # Binary(name='ffmpeg', abspath=Path(...), version=SemVer(...), sha256='...', mtime=1712890123456789000)
-print(ffmpeg.abspaths)              # show all matching binaries found via each provider PATH
-print(ffmpeg.model_dump(mode='json'))  # JSON-ready dict
-print(ffmpeg.model_json_schema())   # ... OpenAPI-ready JSON schema showing all available fields
+python = Binary(name='python3', binproviders=[env]).load()
+print(python)                       # Binary(name='python3', abspath=Path(...), version=SemVer(...), sha256='...', mtime=1712890123456789000)
+print(python.abspaths)              # show all matching binaries found via each provider PATH
+print(python.model_dump(mode='json'))  # JSON-ready dict
+print(python.model_json_schema())   # ... OpenAPI-ready JSON schema showing all available fields
 ```
 
 ```python
@@ -348,13 +437,15 @@ from abxpkg import Binary, BinProvider, BrewProvider, EnvProvider
 # or define binaries as classes for type checking
 class CurlBinary(Binary):
     name: str = 'curl'
-    binproviders: list[InstanceOf[BinProvider]] = [BrewProvider(), EnvProvider()]
+    binproviders: list[InstanceOf[BinProvider]] = [EnvProvider(), BrewProvider()]
 
 curl = CurlBinary().install()
 assert isinstance(curl, CurlBinary)                                 # CurlBinary is a unique type you can use in annotations now
 print(curl.abspath, curl.version, curl.binprovider, curl.is_valid)  # Path(...) SemVer(...) BrewProvider()/EnvProvider() True
 curl.exec(cmd=['--version'])                                        # curl 8.4.0 (x86_64-apple-darwin23.0) libcurl/8.4.0 ...
 ```
+
+Captured commands default to disconnected stdin so installers and version probes cannot take over the caller's terminal. Pass `input=` to supply input, or explicit `stdin=None` to inherit it; interactive execution keeps its existing terminal behavior.
 
 </details>
 
@@ -363,8 +454,8 @@ curl.exec(cmd=['--version'])                                        # curl 8.4.0
 <summary><h4>Customize binary resolution/install/other behavior via per-provider or per-binary overrides</h4></summary>
 
 ```python
-import os
 import platform
+import shutil
 from pydantic import InstanceOf
 from abxpkg import BinProvider, Binary, BinProviderName, BinName, HandlerDict
 from abxpkg import env, apt
@@ -376,15 +467,15 @@ class DockerBinary(Binary):
     overrides: dict[BinProviderName, HandlerDict] = {
         'env': {
             # prefer podman if installed, fall back to docker
-            'abspath': lambda: os.which('podman') or os.which('docker') or os.which('docker-ce'),
+            'abspath': lambda: shutil.which('podman') or shutil.which('docker') or shutil.which('docker-ce'),
         },
         'apt': {
             # vary the installed package name based on CPU architecture
             'install_args': {
-                'amd64': ['docker'],
-                'armv7l': ['docker-ce'],
-                'arm64': ['docker-ce'],
-            }.get(platform.machine(), 'docker'),
+                'x86_64': ['docker.io'],
+                'armv7l': ['docker.io'],
+                'aarch64': ['docker.io'],
+            }.get(platform.machine(), ['docker.io']),
         },
     }
 
@@ -426,7 +517,7 @@ class CargoProvider(BinProvider):
         timeout: int | None = None,
     ) -> str:
         install_args = install_args or self.get_install_args(bin_name)
-        installer = self.INSTALLER_BINARY()
+        installer = self.INSTALLER_BINARY(install=True)
         assert installer and installer.loaded_abspath
         proc = self.exec(bin_name=installer.loaded_abspath, cmd=['install', *install_args], timeout=timeout)
         if proc.returncode != 0:
@@ -447,9 +538,8 @@ class CargoProvider(BinProvider):
 
 
 cargo = CargoProvider()
-rg = cargo.install(bin_name='ripgrep')
-print(rg.binprovider)    # CargoProvider(...)
-print(rg.version)        # SemVer(...)
+assert cargo.get_install_args('ripgrep') == ('ripgrep',)
+assert cargo.default_install_args_handler('ripgrep') == ['ripgrep']
 ```
 
 </details>
@@ -513,37 +603,70 @@ With a few more packages, you get type-checked Django fields & forms that suppor
 **Django model fields:**
 
 ```python
+from django.conf import settings
+
+if not settings.configured:
+    settings.configure(
+        INSTALLED_APPS=[
+            'django.contrib.admin',
+            'django.contrib.auth',
+            'django.contrib.contenttypes',
+        ],
+        DATABASES={'default': {'ENGINE': 'django.db.backends.sqlite3', 'NAME': ':memory:'}},
+        SECRET_KEY='abxpkg-docs',
+    )
+
+import django
+django.setup()
+
 from django.db import models
-from abxpkg import BinProvider, Binary, SemVer
+from django.db import connection
+from abxpkg import Binary, EnvProvider, SemVer
 from django_pydantic_field import SchemaField
+
+provider_runtime_fields = {name: True for name in EnvProvider.model_computed_fields}
+binary_runtime_fields = {name: True for name in Binary.model_computed_fields}
+binary_runtime_fields['binproviders'] = True
+binary_runtime_fields['loaded_binprovider'] = True
 
 class Dependency(models.Model):
     label = models.CharField(max_length=63)
-    default_binprovider: BinProvider = SchemaField()
-    binaries: list[Binary] = SchemaField(default=[])
+    default_binprovider: EnvProvider = SchemaField(exclude=provider_runtime_fields)
+    binaries: list[Binary] = SchemaField(
+        default=[],
+        exclude={'__all__': binary_runtime_fields},
+    )
     min_version: SemVer = SchemaField(default=(0, 0, 1))
+
+    class Meta:
+        app_label = 'abxpkg_docs'
+
+with connection.schema_editor() as schema_editor:
+    schema_editor.create_model(Dependency)
 ```
 
 Saving a `Binary` using the model:
 
+<!--pytest-codeblocks:cont-->
 ```python
 from abxpkg import Binary, env
 
-curl = Binary(name='curl').load()
+python = Binary(name='python3', binproviders=[env]).load()
 
 obj = Dependency(
     label='runtime tools',
     default_binprovider=env,   # store BinProvider values directly
-    binaries=[curl],            # store Binary/SemVer values directly
+    binaries=[python],          # store Binary/SemVer values directly
 )
 obj.save()
 ```
 
 When fetching back from the DB, `Binary` fields are auto-deserialized and immediately usable:
 
+<!--pytest-codeblocks:cont-->
 ```python
 obj = Dependency.objects.get(label='runtime tools')
-assert obj.binaries[0].abspath == curl.abspath
+assert obj.binaries[0].abspath == python.abspath
 obj.binaries[0].exec(cmd=['--version'])
 ```
 
@@ -584,9 +707,16 @@ ADMIN_DATA_VIEWS = {
 If you override the default site admin, register the views manually:
 
 ```python
+from django.conf import settings
+if not settings.configured:
+    settings.configure(INSTALLED_APPS=[])
+
+import django
+django.setup()
+from django.contrib.admin import AdminSite
 from abxpkg.admin import register_admin_views
 
-custom_admin = YourSiteAdmin()
+custom_admin = AdminSite(name='custom')
 register_admin_views(custom_admin)
 ```
 
@@ -602,7 +732,7 @@ All abxpkg env vars are read once at import time and only apply when set. Explic
 
 | Variable | Default | Effect |
 | --- | --- | --- |
-| `ABXPKG_DRY_RUN` / `DRY_RUN` | `0` | Flips the shared `dry_run` default. `ABXPKG_DRY_RUN` wins if both are set. Provider subprocesses are logged and skipped, `install()` / `update()` return a placeholder, `uninstall()` returns `True`. |
+| `ABXPKG_DRY_RUN` / `DRY_RUN` | `0` | Flips the shared `dry_run` default. `ABXPKG_DRY_RUN` wins if both are set. Package changes are logged and skipped. A dry-run uninstall returns `False` for missing binaries. |
 | `ABXPKG_NO_CACHE` | `0` | Flips the shared `no_cache` default. When enabled, `install()` skips the initial `load()` check and forces a fresh install path, while `load()` / `update()` / `uninstall()` bypass cached probe results. |
 | `ABXPKG_DEBUG` | `0` | Enables DEBUG-level CLI logging on `stderr` for `abxpkg` / `abx`. The matching CLI flag is `--debug`. Default CLI logging level is `INFO`. |
 | `ABXPKG_INSTALL_TIMEOUT` | `120` | Seconds to wait for `install()` / `update()` / `uninstall()` handler subprocesses. |
@@ -626,7 +756,7 @@ Each provider also honors a `<NAME>_BINARY=/abs/path/to/<name>` env var to pin t
 
 **Per-`Binary` / per-`BinProvider` fields** (constructor kwargs, most-specific wins):
 
-- `min_version` can be set on any individual `Binary`.
+- `min_version` and `max_version` can be set on any individual `Binary`.
 - `min_release_age` can be set on `Binary` or `BinProvider`, or via `ABXPKG_MIN_RELEASE_AGE` (days).
 - `postinstall_scripts` can be set on `Binary` or `BinProvider`, or via `ABXPKG_POSTINSTALL_SCRIPTS`.
 - `no_cache` can be passed per-call to `load()` / `install()` / `update()` / `uninstall()`, or enabled globally for the CLI via `ABXPKG_NO_CACHE`.
@@ -659,12 +789,16 @@ This type represents a provider of binaries, e.g. a package manager like `apt` /
 Every provider exposes the same lifecycle surface:
 
 - `load()` / `install()` / `update()` / `uninstall()`
+- `search()` to discover installable package matches from a provider index
 - `get_install_args()` to resolve package names / formulae / image refs / module specs
-- `get_abspath()` / `get_abspaths()` / `get_version()` / `get_sha256()`
+- `get_abspath()` / `get_abspaths()` / `get_version()` / `get_sha256()` / `get_docs_url()`
 
 Shared base defaults come from [`abxpkg/binprovider.py`](./abxpkg/binprovider.py) and apply unless a concrete provider overrides them:
 
 ```python
+import sys
+from pathlib import Path
+
 INSTALLER_BIN = "env"              # base-class placeholder; real providers override this
 PATH = str(Path(sys.executable).parent)
 postinstall_scripts = None           # some providers override this with ABXPKG_POSTINSTALL_SCRIPTS
@@ -674,12 +808,13 @@ version_timeout = 10                 # or ABXPKG_VERSION_TIMEOUT=10
 dry_run = False                      # or ABXPKG_DRY_RUN=1 / DRY_RUN=1
 ```
 
-- `dry_run`: use `provider.get_provider_with_overrides(dry_run=True)`, pass `dry_run=True` directly to `install()` / `update()` / `uninstall()`, or set `ABXPKG_DRY_RUN=1` / `DRY_RUN=1`. If both env vars are set, `ABXPKG_DRY_RUN` wins. Provider subprocesses are logged and skipped, `install()` / `update()` return a placeholder loaded binary, and `uninstall()` returns `True` without mutating the host.
+- `dry_run`: use `provider.get_provider_with_overrides(dry_run=True)`, pass `dry_run=True` directly to `install()` / `update()` / `uninstall()`, or set `ABXPKG_DRY_RUN=1` / `DRY_RUN=1`. If both env vars are set, `ABXPKG_DRY_RUN` wins. Package changes are logged and skipped. Install and update return placeholders for managed packages. Uninstall checks whether the binary exists without removing it.
 - `no_cache`: use `--no-cache` / `ABXPKG_NO_CACHE=1` on the CLI, or pass `no_cache=True` directly to `load()` / `install()` / `update()` / `uninstall()`. For `install()`, this skips the initial `load()` check and forces a fresh install path.
 - `install_timeout`: shared provider-level timeout used by `install()`, `update()`, and `uninstall()` handler execution paths. Can also be set with `ABXPKG_INSTALL_TIMEOUT`.
 - `version_timeout`: shared provider-level timeout used by version / metadata probes such as `--version`, `npm show`, `npm list`, `pip show`, `go version -m`, and brew lookups. Can also be set with `ABXPKG_VERSION_TIMEOUT`.
 - `postinstall_scripts` and `min_release_age` are standard provider/binary/action kwargs. Supporting providers hydrate defaults from `ABXPKG_POSTINSTALL_SCRIPTS` and `ABXPKG_MIN_RELEASE_AGE`; when those remain unset/`None`, install/update/uninstall resolve them to effective action defaults (`False` / `7` on supporting providers, `True` / `0` otherwise).
 - Providers that do not support one of those controls leave the provider default as `None`. If you pass an explicit unsupported value during `install()` / `update()`, it is logged as a warning and ignored.
+- `INSTALLER_BINARY()` overrides call the base resolver when the installer is an externally supplied tool that can be found through the selected upstream providers (`pip`, `npm`, `cargo`, `gem`, etc.). Providers whose installer CLI is produced by their own setup path, such as Puppeteer and Playwright, first resolve an already-bootstrapped CLI from the shared `ABXPKG_LIB_DIR` npm space, a custom provider-local npm prefix, or ambient PATH, then raise unavailable so setup can bootstrap it through the intended provider when missing.
 - Precedence is: explicit action args > `Binary(...)` defaults > provider defaults.
 
 For the full list of env vars that hydrate these defaults, see [Configuration](#configuration) above.
@@ -696,6 +831,8 @@ provider = PipProvider(install_root=Path("/tmp/venv")).get_provider_with_overrid
             "install_args": ["black==24.4.2"],
             "version": "self.default_version_handler",
             "abspath": "self.default_abspath_handler",
+            "docs_url": "self.default_docs_url_handler",
+            "search": "self.default_search_handler",
         },
     },
     dry_run=True,
@@ -704,7 +841,7 @@ provider = PipProvider(install_root=Path("/tmp/venv")).get_provider_with_overrid
 ```
 
 - `install_args` / `packages`: package-manager arguments for that provider. `packages` is the legacy alias.
-- `abspath`, `version`, `install`, `update`, `uninstall`: literal values, callables, or `"self.method_name"` references that replace the provider handler for a specific binary.
+- `abspath`, `version`, `install`, `update`, `uninstall`, `docs_url`, `search`: literal values, callables, or `"self.method_name"` references that replace the provider handler for a specific binary.
 - `PATH`, `INSTALLER_BIN`, `euid`, `install_root`, `bin_dir`, `dry_run`, `postinstall_scripts`, `min_release_age`, `install_timeout`, `version_timeout`: shared provider field patches applied to the copied provider instance before handler resolution.
 
 Providers with isolated install locations also expose a shared constructor surface:
@@ -726,6 +863,8 @@ Providers with isolated install locations also expose a shared constructor surfa
 Source: [`abxpkg/binprovider.py`](./abxpkg/binprovider.py) • Tests: [`tests/test_envprovider.py`](./tests/test_envprovider.py)
 
 ```python
+from abxpkg.binprovider import DEFAULT_ENV_PATH
+
 INSTALLER_BIN = "which"
 PATH = DEFAULT_ENV_PATH              # current PATH + current Python bin dir
 ```
@@ -734,7 +873,7 @@ PATH = DEFAULT_ENV_PATH              # current PATH + current Python bin dir
 - Auto-switching: none.
 - Security: `min_release_age` and `postinstall_scripts` are unsupported here and are ignored with a warning if explicitly passed to `install()` / `update()`.
 - Overrides: `abspath` / `version` are the useful ones here. `python` has a built-in override to the current `sys.executable` and interpreter version.
-- Notes: resolved `abspath`s always point at the real underlying host binary, not the managed `env/bin/<name>` symlink. `install()` / `update()` return explanatory no-op messages, and `uninstall()` is a no-op.
+- Notes: with a managed env root, compatible host binaries are projected into `env/bin/<name>` and resolved through that stable symlink. `install()` / `update()` return explanatory no-op messages, and `uninstall()` is a no-op.
 
 </details>
 
@@ -745,7 +884,7 @@ Source: [`abxpkg/binprovider_apt.py`](./abxpkg/binprovider_apt.py) • Tests: [`
 
 ```python
 INSTALLER_BIN = "apt-get"
-PATH = ""                            # populated from `dpkg -L bash` bin dirs
+PATH = ""                            # populated from `dpkg -L bash` bin/sbin roots
 euid = 0                             # always runs as root
 ```
 
@@ -754,7 +893,7 @@ euid = 0                             # always runs as root
 - `dry_run`: shared behavior.
 - Security: `min_release_age` and `postinstall_scripts=False` are unsupported and are ignored with a warning if explicitly requested.
 - Overrides: `install_args` becomes `apt-get install -y -qq --no-install-recommends ...`; `update()` uses `apt-get install --only-upgrade ...`; `uninstall()` uses `apt-get remove -y -qq ...`.
-- Notes: direct mode runs `apt-get update -qq` at most once per day and requests privilege escalation when needed.
+- Notes: direct mode uses the existing apt index first, refreshing stale indexes only after an install fails or a custom repository is added. It requests privilege escalation when needed. Executables without a usable version flag are versioned from their owning package's `dpkg-query` metadata.
 
 </details>
 
@@ -766,11 +905,11 @@ Source: [`abxpkg/binprovider_brew.py`](./abxpkg/binprovider_brew.py) • Tests: 
 ```python
 INSTALLER_BIN = "brew"
 PATH = "/home/linuxbrew/.linuxbrew/bin:/opt/homebrew/bin:/usr/local/bin"
-brew_prefix = guessed host prefix    # /opt/homebrew, /usr/local, or linuxbrew
+brew_prefix = "/opt/homebrew"        # guessed host prefix: /opt/homebrew, /usr/local, or linuxbrew
 ```
 
 - Install root: `brew_prefix` is the Homebrew prefix used for discovery and shelling out to `brew`. By default it resolves from `ABXPKG_BREW_ROOT`, or `ABXPKG_LIB_DIR/brew`, or a guessed host prefix (`/opt/homebrew`, `/usr/local`, or linuxbrew). `bin_dir` is used for linked formula binaries when abxpkg manages them separately.
-- Auto-switching: none. Shells out to `brew` directly.
+- Installer: reuses host Homebrew when available. Otherwise the provider bootstraps it through BashProvider using the pinned official noninteractive installer, with normal abxpkg installation locks and caches. Formula operations then use that Homebrew installation.
 - `dry_run`: shared behavior.
 - Security: `min_release_age` is unsupported and is ignored with a warning if explicitly requested. `postinstall_scripts=False` is supported on `brew install` via `--skip-post-install`, and `ABXPKG_POSTINSTALL_SCRIPTS` hydrates the provider default here. Homebrew has no equivalent flag for `brew upgrade`, so updates run without it.
 - Overrides: `install_args` maps to formula / cask args passed to `brew install`, `brew upgrade`, and `brew uninstall`.
@@ -814,7 +953,7 @@ install_root = None                  # None = global uv tool mode, Path(...) = p
   - *Global tool mode (`install_root=None`)*: delegates to `uv tool install` which creates a fresh venv per tool under `UV_TOOL_DIR` (default `~/.local/share/uv/tools`) and writes shims into `UV_TOOL_BIN_DIR` (default `~/.local/bin`). Pass `bin_dir=Path(...)` to override the shim dir. This is the idiomatic "install a CLI tool globally" path.
 - Auto-switching: none. Honors `UV_BINARY=/abs/path/to/uv`. If `uv` isn't on the host, the provider is unavailable.
 - `dry_run`: shared behavior.
-- Security: supports both `min_release_age` and `postinstall_scripts=False`, and hydrates their provider defaults from `ABXPKG_MIN_RELEASE_AGE` and `ABXPKG_POSTINSTALL_SCRIPTS`. In both modes, `postinstall_scripts=False` becomes `--no-build` (wheels-only, no arbitrary sdist build scripts) and `min_release_age` becomes `--exclude-newer=<ISO8601>` (uv 0.4+). Explicit conflicting flags already present in `install_args` win over the derived defaults.
+- Security: supports both `min_release_age` and `postinstall_scripts=False`, and hydrates their provider defaults from `ABXPKG_MIN_RELEASE_AGE` and `ABXPKG_POSTINSTALL_SCRIPTS`. In both modes, `postinstall_scripts=False` becomes `--no-build` (wheels-only, no arbitrary sdist build scripts) and `min_release_age` becomes `--exclude-newer=<ISO8601>` (uv 0.4+). An explicit zero emits the current UTC timestamp so a caller's `uv.toml` cannot silently impose a different age cutoff. Explicit conflicting flags already present in `install_args` win over the derived defaults.
 - Overrides: `install_args` is passed as requirement specs; unpinned specs get a `>=min_version` floor when `min_version` is supplied.
 - Notes: update in venv mode is `uv pip install --upgrade`; update in global mode is `uv tool install --force` (re-installs the tool's venv). Uninstall in venv mode uses `uv pip uninstall --python <venv>/bin/python`; in global mode it uses `uv tool uninstall <name>`.
 
@@ -855,6 +994,7 @@ install_root = None                  # None = global install, Path(...) = prefix
 - Shells out to `pnpm` directly. Honors `PNPM_BINARY=/abs/path/to/pnpm`. Use `NpmProvider` for `npm`.
 - `dry_run`: shared behavior.
 - Security: supports both `min_release_age` and `postinstall_scripts=False`, and hydrates their provider defaults from `ABXPKG_MIN_RELEASE_AGE` and `ABXPKG_POSTINSTALL_SCRIPTS`. `min_release_age` requires pnpm 10.16+, and `supports_min_release_age()` returns `False` on older hosts (then it logs a warning and continues).
+- Native dependencies: managed projects default `pnpm.supportedArchitectures.libc` to `["current"]`, so fresh installs and newly resolved versions exclude incompatible glibc/musl optional packages. Existing architecture settings and explicit `--libc` overrides remain supported; workspace and global configuration are not changed.
 - Overrides: `install_args` is passed as pnpm package specs; unpinned specs get rewritten to `pkg@>=<min_version>` when `min_version` is supplied.
 - Notes: pnpm has no `--min-release-age` CLI flag; this provider passes `--config.minimumReleaseAge=<minutes>` (the camelCase / kebab-case form pnpm exposes via its `--config.<key>=<value>` override). Installs always include `--loglevel=error`, and `PNPM_HOME` is auto-populated so `pnpm add -g` works without polluting the user's shell config. `puppeteer` is special-cased to install both `puppeteer` and `@puppeteer/browsers`, and `puppeteer-browsers` resolves to `@puppeteer/browsers`.
 
@@ -926,10 +1066,14 @@ install_root = None                  # mirrors $DENO_INSTALL_ROOT, None = ~/.den
 Source: [`abxpkg/binprovider_bash.py`](./abxpkg/binprovider_bash.py) • Tests: [`tests/test_bashprovider.py`](./tests/test_bashprovider.py)
 
 ```python
+import os
+from pathlib import Path
+
 INSTALLER_BIN = "bash"
 PATH = ""
-install_root = $ABXPKG_BASH_ROOT or $ABXPKG_LIB_DIR/bash
-bin_dir = <install_root>/bin
+lib_dir = Path(os.environ.get("ABXPKG_LIB_DIR", "~/.config/abx/lib")).expanduser()
+install_root = Path(os.environ.get("ABXPKG_BASH_ROOT", lib_dir / "bash"))
+bin_dir = install_root / "bin"
 ```
 
 - Install root: set `install_root` for the state dir, and `bin_dir` for the executable output dir.
@@ -967,6 +1111,8 @@ cargo_root = None                    # set this for hermetic installs
 Source: [`abxpkg/binprovider_gem.py`](./abxpkg/binprovider_gem.py) • Tests: [`tests/test_gemprovider.py`](./tests/test_gemprovider.py)
 
 ```python
+from abxpkg.binprovider import DEFAULT_ENV_PATH
+
 INSTALLER_BIN = "gem"
 PATH = DEFAULT_ENV_PATH
 install_root = None                  # defaults to $GEM_HOME or ~/.local/share/gem
@@ -988,6 +1134,8 @@ bin_dir = None                       # defaults to <install_root>/bin
 Source: [`abxpkg/binprovider_goget.py`](./abxpkg/binprovider_goget.py) • Tests: [`tests/test_gogetprovider.py`](./tests/test_gogetprovider.py)
 
 ```python
+from abxpkg.binprovider import DEFAULT_ENV_PATH
+
 INSTALLER_BIN = "go"
 PATH = DEFAULT_ENV_PATH
 install_root = None                  # defaults to $GOPATH or ~/go
@@ -995,7 +1143,7 @@ bin_dir = None                       # defaults to <install_root>/bin
 ```
 
 - Install root: set `install_root` for the Go install tree, and optionally `bin_dir` for the executable dir; otherwise installs land in `<install_root>/bin`.
-- Auto-switching: none.
+- Auto-switching: none. Resolves a compatible host `go` first, then installs Go through Apt or Homebrew if it is missing.
 - `dry_run`: shared behavior.
 - Security: `min_release_age` and `postinstall_scripts=False` are unsupported and are ignored with a warning if explicitly requested.
 - Overrides: `install_args` is passed to `go install ...`; the default is `["<bin_name>@latest"]`.
@@ -1009,16 +1157,19 @@ bin_dir = None                       # defaults to <install_root>/bin
 Source: [`abxpkg/binprovider_nix.py`](./abxpkg/binprovider_nix.py) • Tests: [`tests/test_nixprovider.py`](./tests/test_nixprovider.py)
 
 ```python
+import os
+from pathlib import Path
+
 INSTALLER_BIN = "nix"
 PATH = ""                            # prepends <install_root>/bin
-install_root = $ABXPKG_NIX_PROFILE or ~/.nix-profile
+install_root = Path(os.environ.get("ABXPKG_NIX_PROFILE", "~/.nix-profile")).expanduser()
 ```
 
 - Install root: set `install_root=Path(...)` for a custom profile.
 - Auto-switching: none.
 - `dry_run`: shared behavior.
 - Security: `min_release_age` and `postinstall_scripts=False` are unsupported and are ignored with a warning if explicitly requested.
-- Overrides: `install_args` is passed to `nix profile install ...`; default is `["nixpkgs#<bin_name>"]`.
+- Overrides: `install_args` is passed to `nix profile install ...`; the default is `[bin_name]`. Search results use the explicit official `nixpkgs-unstable` channel archive instead of the host's Nix registry.
 - Notes: update/uninstall operate on the resolved profile element name rather than reusing the full flake ref.
 
 </details>
@@ -1029,9 +1180,14 @@ install_root = $ABXPKG_NIX_PROFILE or ~/.nix-profile
 Source: [`abxpkg/binprovider_docker.py`](./abxpkg/binprovider_docker.py) • Tests: [`tests/test_dockerprovider.py`](./tests/test_dockerprovider.py)
 
 ```python
+import os
+from pathlib import Path
+
 INSTALLER_BIN = "docker"
 PATH = ""                            # prepends bin_dir
-bin_dir = ($ABXPKG_DOCKER_ROOT or $ABXPKG_LIB_DIR/docker) / "bin"
+lib_dir = Path(os.environ.get("ABXPKG_LIB_DIR", "~/.config/abx/lib")).expanduser()
+docker_root = Path(os.environ.get("ABXPKG_DOCKER_ROOT", lib_dir / "docker"))
+bin_dir = docker_root / "bin"
 ```
 
 - Install root: **partial only**. Images are pulled into Docker's host image store; the provider only controls the local shim dir and metadata dir. Use `install_root=Path(...)` for the shim/metadata root or `bin_dir=Path(...)` for the shim dir directly.
@@ -1049,18 +1205,23 @@ bin_dir = ($ABXPKG_DOCKER_ROOT or $ABXPKG_LIB_DIR/docker) / "bin"
 Source: [`abxpkg/binprovider_chromewebstore.py`](./abxpkg/binprovider_chromewebstore.py) • Tests: [`tests/test_chromewebstoreprovider.py`](./tests/test_chromewebstoreprovider.py)
 
 ```python
+import os
+from pathlib import Path
+
 INSTALLER_BIN = "node"
 PATH = ""
-install_root = $ABXPKG_CHROMEWEBSTORE_ROOT or $ABXPKG_LIB_DIR/chromewebstore
-bin_dir = <install_root>/extensions
+lib_dir = Path(os.environ.get("ABXPKG_LIB_DIR", "~/.config/abx/lib")).expanduser()
+install_root = Path(os.environ.get("ABXPKG_CHROMEWEBSTORE_ROOT", lib_dir / "chromewebstore"))
+bin_dir = install_root / "extensions"
 ```
 
 - Install root: set `install_root` for the extension cache root, and `bin_dir` for the unpacked extension output dir.
+- Download cache: CRX archives live in `install_root.parent/cache/chromewebstore`, or `ABXPKG_CHROMEWEBSTORE_CACHE_DIR` when set. Clearing downloaded archives leaves installed extensions usable offline. Explicit no-cache installs use `ABXPKG_TMP_CACHE_DIR` outside the installed library.
 - Auto-switching: none.
 - `dry_run`: shared behavior.
-- Security: `min_release_age` is unsupported and is ignored with a warning if explicitly requested. `postinstall_scripts=False` is supported as a standard kwarg and `ABXPKG_POSTINSTALL_SCRIPTS` hydrates the provider default here, but there is no extra install-time toggle beyond the packaged JS runtime path this provider already uses.
+- Security: `min_release_age` is unsupported and is ignored with a warning if explicitly requested. `postinstall_scripts=False` is supported as a standard kwarg and `ABXPKG_POSTINSTALL_SCRIPTS` hydrates the provider default here, but there is no extra install-time toggle beyond the packaged JS helper this provider already uses.
 - Overrides: `install_args` are `[webstore_id, "--name=<extension_name>"]`.
-- Notes: the packaged JS runtime under `abxpkg/js/chrome/` is used to download, unpack, and cache the extension, and the resolved binary path is the unpacked `manifest.json`. `no_cache=True` bypasses that metadata cache on the next install/update without deleting the unpacked extension tree.
+- Notes: the packaged `chromewebstore_utils.js` helper is used to download, unpack, and cache the extension, and the resolved binary path is the unpacked `manifest.json`. `no_cache=True` bypasses that metadata cache on the next install/update without deleting the unpacked extension tree.
 
 </details>
 
@@ -1070,17 +1231,23 @@ bin_dir = <install_root>/extensions
 Source: [`abxpkg/binprovider_puppeteer.py`](./abxpkg/binprovider_puppeteer.py) • Tests: [`tests/test_puppeteerprovider.py`](./tests/test_puppeteerprovider.py)
 
 ```python
+import os
+from pathlib import Path
+
 INSTALLER_BIN = "puppeteer-browsers"
 PATH = ""
-install_root = $ABXPKG_PUPPETEER_ROOT or $ABXPKG_LIB_DIR/puppeteer
-bin_dir = <install_root>/bin
+lib_dir = Path(os.environ.get("ABXPKG_LIB_DIR", "~/.config/abx/lib")).expanduser()
+install_root = Path(os.environ.get("ABXPKG_PUPPETEER_ROOT", lib_dir / "puppeteer"))
+bin_dir = install_root / "bin"
 ```
 
-- Install root: set `install_root` for the root dir and `bin_dir` for symlinked executables. Downloaded browser artifacts live under `<install_root>/cache` when an install root is pinned. Leave it unset for ambient/global mode, where cache ownership stays with the host and `INSTALLER_BINARY` must already be resolvable from the ambient provider set.
-- Auto-switching: bootstraps `@puppeteer/browsers` through `NpmProvider` and then uses that CLI for browser installs.
+- Install root: set `install_root` for the root dir and `bin_dir` for symlinked executables. Leave it unset for ambient/global mode, where cache ownership stays with the host. `INSTALLER_BINARY()` intentionally resolves only an already-bootstrapped `puppeteer-browsers` CLI from the shared `ABXPKG_LIB_DIR/npm` bin dir, a custom provider-local npm prefix, or ambient PATH; it does not delegate to the generic cross-provider installer resolver.
+- Browser cache: when `install_root` is pinned, abxpkg manages `<install_root>/cache` end-to-end — it's exported as `PUPPETEER_CACHE_DIR` to every subprocess, used for `--path=` on `puppeteer-browsers install` / `list`, and `uninstall()` resolves the real browser directory via `load()` then rmtrees it. When `install_root` is unset the provider is in pure passthrough mode: the caller's ambient `$PUPPETEER_CACHE_DIR` (or the CLI's `~/.cache/puppeteer` default) flows through to subprocesses unchanged, `load()` trusts whatever path `puppeteer-browsers list` reports, and `uninstall()` still rmtrees the real browser directory returned by `load()` — leaving any unrelated browsers in the shared cache alone.
+- Auto-switching: setup bootstraps `@puppeteer/browsers` through `NpmProvider` and then uses that CLI for browser installs.
 - `dry_run`: shared behavior.
 - Security: `min_release_age` is unsupported for browser installs and is ignored with a warning if explicitly requested. `postinstall_scripts=False` is supported for the underlying npm bootstrap path, and `ABXPKG_POSTINSTALL_SCRIPTS` hydrates the provider default here.
 - Overrides: `install_args` are passed through to `@puppeteer/browsers install ...`, with the provider appending `--path=<cache_dir>`. Installing `puppeteer-browsers` itself is treated as the CLI bootstrap case, not as a browser target.
+- On APT-based Linux, `--install-deps` also installs `fonts-wqy-zenhei` so Chinese, Japanese, and Korean text renders in minimal container images.
 - Notes: installed-browser resolution uses semantic version ordering, not lexicographic string sorting. The provider records `node` and `puppeteer-browsers` as dependency cache entries when they are resolved through upstream providers.
 
 </details>
@@ -1091,20 +1258,23 @@ bin_dir = <install_root>/bin
 Source: [`abxpkg/binprovider_playwright.py`](./abxpkg/binprovider_playwright.py) • Tests: [`tests/test_playwrightprovider.py`](./tests/test_playwrightprovider.py)
 
 ```python
+from pathlib import Path
+
 INSTALLER_BIN = "playwright"
 PATH = ""
-install_root = None              # when set, doubles as PLAYWRIGHT_BROWSERS_PATH
-bin_dir = <install_root>/bin     # symlink dir for resolved browsers
+install_root = None              # abxpkg-managed root dir for bin_dir / nested npm prefix
+bin_dir = Path("/tmp/abxpkg-playwright/bin")  # symlink dir when install_root is configured
 euid = 0                         # routes exec() through sudo-first-then-fallback
 ```
 
-- Install root: set `install_root` to pin both the abxpkg root dir AND `PLAYWRIGHT_BROWSERS_PATH` to the same directory. Leave it unset to let playwright use its own OS-default browsers path (`~/.cache/ms-playwright` on Linux etc.) — in that case abxpkg maintains no symlink dir or npm prefix at all, the `playwright` npm CLI bootstraps against the host's npm default, and `load()` returns the resolved `executablePath()` directly. `bin_dir` overrides the symlink directory when `install_root` is pinned.
-- Auto-switching: bootstraps the `playwright` npm package through `NpmProvider`, then runs `playwright install --with-deps <install_args>` against it. Resolves each installed browser's real executable via the `playwright-core` Node.js API (`chromium.executablePath()` etc.) and writes a symlink into `bin_dir` when one is configured.
+- Install root: set `install_root` to pin the abxpkg-managed root dir (where `bin_dir` symlinks and the nested npm prefix live). Leave it unset to let playwright use its own OS-default browsers path (`~/.cache/ms-playwright` on Linux etc.) — in that case abxpkg maintains no symlink dir or npm prefix at all, the `playwright` npm CLI bootstraps against the host's npm default, and `load()` returns the resolved `executablePath()` directly. `bin_dir` overrides the symlink directory when `install_root` is pinned. `INSTALLER_BINARY()` intentionally resolves only an already-bootstrapped `playwright` CLI from the shared `ABXPKG_LIB_DIR/npm` bin dir, a custom provider-local npm prefix, or ambient PATH; it does not delegate to the generic cross-provider installer resolver.
+- Browser cache: when `install_root` is pinned, abxpkg manages `<install_root>/cache` end-to-end — exported as `PLAYWRIGHT_BROWSERS_PATH` to every subprocess (including the `env KEY=VAL -- ...` wrapper used when we go through sudo), used to scope `executablePath()` hits on `load()`, and `uninstall()` resolves the real browser directory via `load()` then rmtrees it. When `install_root` is unset the provider is in pure passthrough mode: the caller's ambient `$PLAYWRIGHT_BROWSERS_PATH` (or playwright's `~/.cache/ms-playwright` default on Linux) flows through to subprocesses unchanged, `load()` trusts whatever path `executablePath()` reports, and `uninstall()` still rmtrees the real browser directory returned by `load()`.
+- Auto-switching: setup bootstraps the `playwright` npm package through `NpmProvider`, then runs `playwright install --with-deps <install_args>` against it. Resolves each installed browser's real executable via the `playwright-core` Node.js API (`chromium.executablePath()` etc.) and writes a symlink into `bin_dir` when one is configured.
 - `dry_run`: shared behavior — the install handler short-circuits to a placeholder without touching the host.
 - Privilege handling: `--with-deps` installs system packages and requires root on Linux. ``euid`` defaults to ``0``, which routes every ``exec()`` call through the base ``BinProvider.exec`` sudo-first-then-fallback path — it tries ``sudo -n -- playwright install --with-deps ...`` first on non-root hosts, falls back to running the command directly if sudo fails or isn't available, and merges both stderr outputs into the final error if both attempts fail.
 - Security: `min_release_age` and `postinstall_scripts=False` are unsupported for browser installs and are ignored with a warning if explicitly requested.
 - Overrides: `install_args` are appended onto `playwright install` after `playwright_install_args` (defaults to `["--with-deps"]`) and passed through verbatim — use whatever browser names / flags the `playwright install` CLI accepts (`chromium`, `firefox`, `webkit`, `--no-shell`, `--only-shell`, `--force`, etc.).
-- Notes: `update()` bumps the `playwright` npm package in `install_root` first (via `NpmProvider.update`) so its pinned browser versions refresh, then re-runs `playwright install --force <install_args>` to pull any new browser builds. `uninstall()` removes the relevant `<bin_name>-*/` directories from `install_root` alongside the bin-dir symlink, since `playwright uninstall` only drops *unused* browsers on its own. Both `update()` and `uninstall()` leave playwright's OS-default cache untouched when `install_root` is unset.
+- Notes: `update()` bumps the `playwright` npm package in `install_root` first (via `NpmProvider.update`) so its pinned browser versions refresh, then re-runs `playwright install --force <install_args>` to pull any new browser builds. `uninstall()` resolves the browser's real install directory via `playwright-core`'s `executablePath()`, walks up to the containing `<bin_name>-<buildId>/` dir, and rmtrees that dir — in both managed and passthrough modes — because `playwright uninstall` itself has no per-browser argument and only drops *unused* browsers wholesale.
 
 </details>
 
@@ -1114,6 +1284,9 @@ euid = 0                         # routes exec() through sudo-first-then-fallbac
 Source: [`abxpkg/binprovider_pyinfra.py`](./abxpkg/binprovider_pyinfra.py) • Tests: [`tests/test_pyinfraprovider.py`](./tests/test_pyinfraprovider.py)
 
 ```python
+import os
+from abxpkg.binprovider import DEFAULT_PATH
+
 INSTALLER_BIN = "pyinfra"
 PATH = os.environ.get("PATH", DEFAULT_PATH)
 # installer_module defaults to "auto" (operations.brew.packages on macOS, operations.server.packages on Linux)
@@ -1135,10 +1308,14 @@ PATH = os.environ.get("PATH", DEFAULT_PATH)
 Source: [`abxpkg/binprovider_ansible.py`](./abxpkg/binprovider_ansible.py) • Tests: [`tests/test_ansibleprovider.py`](./tests/test_ansibleprovider.py)
 
 ```python
+import os
+from abxpkg.binprovider import DEFAULT_PATH
+from abxpkg.binprovider_ansible import ANSIBLE_INSTALL_PLAYBOOK_TEMPLATE
+
 INSTALLER_BIN = "ansible"
 PATH = os.environ.get("PATH", DEFAULT_PATH)
-# installer_module defaults to "auto" (community.general.homebrew on macOS, ansible.builtin.package on Linux)
-# playbook_template defaults to ANSIBLE_INSTALL_PLAYBOOK_TEMPLATE
+installer_module = "auto"
+playbook_template = ANSIBLE_INSTALL_PLAYBOOK_TEMPLATE
 ```
 
 - Install root: **no hermetic prefix support**. It delegates to the host via `ansible-runner`.
@@ -1165,24 +1342,23 @@ Represents a single binary dependency aka a package (e.g. `wget`, `curl`, `ffmpe
 - `mtime` / `loaded_mtime`
 - `euid` / `loaded_euid`
 
-`Binary.install()` and `Binary.update()` return a fresh loaded `Binary`. `Binary.uninstall()` returns a `Binary` with `binprovider`, `abspath`, `version`, `sha256`, `mtime`, and `euid` cleared after removal. `Binary.load()`, `Binary.install()`, and `Binary.update()` all enforce `min_version` consistently. All four lifecycle methods also accept `no_cache=True` to bypass cached/current-state checks.
+`Binary.install()` and `Binary.update()` return a fresh loaded `Binary`. `Binary.uninstall()` returns a `Binary` with `binprovider`, `abspath`, `version`, `sha256`, `mtime`, and `euid` cleared after removal. `Binary.load()`, `Binary.install()`, and `Binary.update()` all enforce `min_version` and `max_version` consistently. All four lifecycle methods also accept `no_cache=True` to bypass cached/current-state checks.
 
 ```python
 from abxpkg import Binary, SemVer, env, brew
 
 curl = Binary(
     name="curl",
-    min_version=SemVer("8.0.0"),
+    min_version=SemVer("7.0.0"),
     binproviders=[env, brew],
-).install()
+).load()
 
 print(curl.binprovider)   # EnvProvider(...) or BrewProvider(...)
 print(curl.abspath)       # Path('/usr/local/bin/curl')
-print(curl.version)       # SemVer(8, 4, 0)
+print(curl.version)       # SemVer(7, 88, 1) or newer
 print(curl.is_valid)      # True
 
-curl = curl.update()
-curl = curl.uninstall()
+assert curl.is_valid
 ```
 
 For reusable `Binary` subclasses with per-provider overrides, see [Advanced Usage](#advanced-usage) above.
@@ -1217,24 +1393,31 @@ str(SemVer(1, 9, 0))                                                # '1.9.0'
 `abxpkg` uses `uv` for local development, dependency sync, linting, and tests.
 
 ```bash
-git clone https://github.com/ArchiveBox/abxpkg && cd abxpkg
+checkout_dir="$(mktemp -d)"
+trap 'rm -rf "$checkout_dir"' EXIT
+git clone --depth=1 https://github.com/ArchiveBox/abxpkg "$checkout_dir"
+cd "$checkout_dir"
 
 # setup the venv and install packages
 uv sync --all-extras
-source .venv/bin/activate
+```
 
-# run formatting/lint/type checks
-uv run prek run --all-files
+Run formatting, lint, and type checks with `uv run prek run --all-files`.
+For representative core, environment, and provider behavior, run
+`uv run pytest -s tests/test_semver.py tests/test_binary.py tests/test_envprovider.py tests/test_module_api.py`.
 
-# run the full test suite from tests/
-uv run pytest -sx tests/
+The mandatory per-file CI matrix runs the complete standard suite, the
+host-mutating provider files, and every `root_required` and `docker_required`
+file on equipped isolated runners.
 
-# build distributions
-uv build && uv publish --username=__token__
+```bash
+# build distributions and validate the publish command without uploading
+uv build
+uv publish --dry-run dist/*
 ```
 
 - Tests live under [`tests/`](./tests/).
-- Use `uv run pytest -sx tests/test_npmprovider.py` or a specific node like `uv run pytest -sx tests/test_npmprovider.py::TestNpmProvider::test_provider_dry_run_does_not_install_zx` when iterating on one provider.
+- Use `uv run pytest -s tests/test_npmprovider.py` or a specific node like `uv run pytest -s tests/test_npmprovider.py::TestNpmProvider::test_provider_dry_run_does_not_install_zx` when iterating on one provider.
 
 <br/>
 <br/>
@@ -1245,6 +1428,9 @@ uv build && uv publish --username=__token__
 
 ## Other Packages We Like
 
+- ⭐️ https://github.com/jdx/mise https://mise.jdx.dev/
+- ⭐️ https://github.com/pyinfra-dev/pyinfra
+- https://github.com/astral-sh/uv
 - https://github.com/MrThearMan/django-signal-webhooks
 - https://github.com/MrThearMan/django-admin-data-views
 - https://github.com/lazybird/django-solo

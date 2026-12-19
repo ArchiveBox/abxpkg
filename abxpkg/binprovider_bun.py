@@ -6,17 +6,19 @@ import json
 import os
 import sys
 from pathlib import Path
-from typing import Self
+from typing import ClassVar, Self
 
-from platformdirs import user_cache_path
-from pydantic import Field, TypeAdapter, computed_field, model_validator
+from .config import user_cache_path
+from pydantic import Field, computed_field, model_validator
 
+from .base_types import _INSTALL_ARGS_ADAPTER
 from .base_types import (
     BinName,
     BinProviderName,
     HostBinPath,
     InstallArgs,
     PATHStr,
+    abxpkg_cache_dir_default,
     abxpkg_install_root_default,
 )
 from .binprovider import BinProvider, env_flag_is_true, log_method_call, remap_kwargs
@@ -42,6 +44,15 @@ class BunProvider(BinProvider):
     name: BinProviderName = "bun"
     _log_emoji = "🥖"
     INSTALLER_BIN: BinName = "bun"
+    INSTALLER_BINPROVIDERS: ClassVar[tuple[BinProviderName, ...] | None] = (
+        "env",
+        "npm",
+        "brew",
+    )
+    INSTALLER_POSTINSTALL_SCRIPTS: ClassVar[bool | None] = True
+    FIRST_WRITER_ENV_KEYS: ClassVar[frozenset[str]] = frozenset(
+        {"NODE_MODULES_DIR", "NODE_MODULE_DIR"},
+    )
 
     PATH: PATHStr = ""  # Starts empty; setup_PATH() lazily uses install_root/bin_dir only, or Bun's global bin dir from BUN_INSTALL/~/.bun in ambient mode.
     postinstall_scripts: bool | None = Field(
@@ -74,7 +85,7 @@ class BunProvider(BinProvider):
         return {
             "NODE_MODULES_DIR": node_modules_dir,
             "NODE_MODULE_DIR": node_modules_dir,
-            "NODE_PATH": ":" + node_modules_dir,
+            "NODE_PATH": node_modules_dir,
             "BUN_INSTALL": str(self.install_root),
         }
 
@@ -113,7 +124,7 @@ class BunProvider(BinProvider):
             return False
         threshold = SemVer.parse("1.3.0")
         try:
-            installer = self.INSTALLER_BINARY(no_cache=no_cache)
+            installer = self.INSTALLER_BINARY(no_cache=no_cache, install=True)
         except Exception:
             return False
         version = installer.loaded_version if installer else None
@@ -136,12 +147,22 @@ class BunProvider(BinProvider):
     ) -> InstallArgs:
         if str(bin_name) == "puppeteer":
             return ("puppeteer", "@puppeteer/browsers")
-        if str(bin_name) == "puppeteer-browsers":
+        if str(bin_name) in {"browsers", "puppeteer-browsers"}:
             return ("@puppeteer/browsers",)
-        return TypeAdapter(InstallArgs).validate_python(
+        return _INSTALL_ARGS_ADAPTER.validate_python(
             super().default_install_args_handler(bin_name, **context)
             or [str(bin_name)],
         )
+
+    def default_docs_url_handler(
+        self,
+        bin_name: BinName,
+        **context,
+    ) -> str | None:
+        package = self._docs_url_package_name(bin_name)
+        if not package:
+            return None
+        return f"https://www.npmjs.com/package/{package}"
 
     @computed_field
     @property
@@ -158,7 +179,7 @@ class BunProvider(BinProvider):
     @property
     def cache_dir(self) -> Path:
         """Return Bun's shared cache dir used for downloads and package metadata."""
-        return Path(USER_CACHE_PATH)
+        return abxpkg_cache_dir_default("bun") or Path(USER_CACHE_PATH)
 
     def setup_PATH(self, no_cache: bool = False) -> None:
         """Populate PATH on first use from install_root/bin_dir, or Bun's ambient global bin dir."""
@@ -216,6 +237,89 @@ class BunProvider(BinProvider):
             self.bin_dir.mkdir(parents=True, exist_ok=True)
             (self.install_root / "install").mkdir(parents=True, exist_ok=True)
 
+    def default_search_handler(
+        self,
+        bin_name: BinName,
+        min_version: SemVer | None = None,
+        min_release_age: float | None = None,
+        timeout: int | None = None,
+        **context,
+    ) -> list:
+        """Search the npm registry directly (bun has no ``bun search`` subcommand).
+
+        # same npm-registry-search implementation copy-pasted across
+        # YarnProvider, BunProvider, DenoProvider — each provider owns
+        # its own copy so they stay isolated and don't import shared
+        # helpers per repo policy.
+        """
+        from .binary import Binary
+
+        # Bun installs from the npm registry, so the underlying API is the
+        # registry's own search endpoint.
+        # Registry search uses HTTP; loading or installing through the CLI does not.
+        import urllib.request
+        import urllib.parse
+
+        url = (
+            "https://registry.npmjs.org/-/v1/search?text="
+            + urllib.parse.quote(str(bin_name))
+            + "&size=25"
+        )
+        results: list = []
+        seen: set[str] = set()
+
+        def append_result(pkg: dict) -> None:
+            pkg_name = pkg.get("name", "")
+            if (
+                not pkg_name
+                or not (pkg_name[0].isalpha() or pkg_name[0] == "@")
+                or pkg_name in seen
+                or str(bin_name).lower() not in pkg_name.lower()
+            ):
+                return
+            version_str = pkg.get("version", "")
+            description = pkg.get("description", "") or pkg_name
+            seen.add(pkg_name)
+            results.append(
+                Binary(
+                    name=pkg_name,
+                    description=f"{version_str} - {description}".strip(" -"),
+                    binproviders=[self],
+                    overrides={self.name: {"install_args": [pkg_name]}},
+                ),
+            )
+
+        try:
+            with urllib.request.urlopen(
+                url,
+                timeout=timeout or self.version_timeout,
+            ) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+        except (OSError, json.JSONDecodeError):
+            data = {}
+
+        for entry in data.get("objects", []):
+            append_result(entry.get("package", {}))
+
+        if str(bin_name) not in seen:
+            exact_url = (
+                "https://registry.npmjs.org/"
+                + urllib.parse.quote(
+                    str(bin_name),
+                    safe="",
+                )
+                + "/latest"
+            )
+            try:
+                with urllib.request.urlopen(
+                    exact_url,
+                    timeout=timeout or self.version_timeout,
+                ) as resp:
+                    append_result(json.loads(resp.read().decode("utf-8")))
+            except (OSError, json.JSONDecodeError):
+                pass
+        return results
+
     @remap_kwargs({"packages": "install_args"})
     def default_install_handler(
         self,
@@ -227,7 +331,10 @@ class BunProvider(BinProvider):
         no_cache: bool = False,
         timeout: int | None = None,
     ) -> str:
-        installer_bin = self.INSTALLER_BINARY(no_cache=no_cache).loaded_abspath
+        installer_bin = self.INSTALLER_BINARY(
+            no_cache=no_cache,
+            install=True,
+        ).loaded_abspath
         assert installer_bin
         postinstall_scripts = (
             False if postinstall_scripts is None else postinstall_scripts
@@ -292,7 +399,10 @@ class BunProvider(BinProvider):
         no_cache: bool = False,
         timeout: int | None = None,
     ) -> str:
-        installer_bin = self.INSTALLER_BINARY(no_cache=no_cache).loaded_abspath
+        installer_bin = self.INSTALLER_BINARY(
+            no_cache=no_cache,
+            install=True,
+        ).loaded_abspath
         assert installer_bin
         postinstall_scripts = (
             False if postinstall_scripts is None else postinstall_scripts

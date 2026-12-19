@@ -1,208 +1,176 @@
 from __future__ import annotations
 
 import json
-import logging as py_logging
 import os
-import platform
 import re
-import shutil
 import sys
-import tomllib
-from dataclasses import dataclass, replace
-from importlib import metadata
-from collections.abc import Callable, Iterable
-from pathlib import Path
-from typing import Any, cast
 
-import rich_click as click
-from rich.highlighter import ReprHighlighter
-from rich.logging import RichHandler
-from rich.text import Text
-from rich.theme import Theme
+# Keep typing-only imports off the warm CLI path.
+TYPE_CHECKING = False
+if TYPE_CHECKING:
+    from collections.abc import Mapping, MutableMapping
+    from typing import Any, cast
+else:
 
-from . import ALL_PROVIDER_NAMES, DEFAULT_PROVIDER_NAMES, PROVIDER_CLASS_BY_NAME, Binary
-from .base_types import DEFAULT_LIB_DIR
-from .binprovider import DEFAULT_ENV_PATH, BinProvider, HandlerDict, env_flag_is_true
-from .config import load_derived_cache
-from .exceptions import ABXPkgError
-from .logging import (
-    RICH_INSTALLED,
-    configure_logging,
-    format_command,
-    format_exception_with_output,
-    format_loaded_binary_line,
-    get_logger,
-    summarize_value,
-)
-
-logger = get_logger(__name__)
-_INITIAL_ENV = dict(os.environ)
-
-
-@dataclass(slots=True)
-class CliOptions:
-    lib_dir: Path
-    provider_names: list[str]
-    dry_run: bool
-    debug: bool
-    no_cache: bool
-    # Binary-level fields forwarded verbatim to the Binary constructor.
-    # Binary's own model validators propagate them to each provider via
-    # the existing install/update kwarg path, which is
-    # also where the ``supports_postinstall_disable`` /
-    # ``supports_min_release_age`` warning emitters live.
-    min_version: str | None = None
-    postinstall_scripts: bool | None = None
-    min_release_age: float | None = None
-    overrides: dict[str, Any] | None = None
-    handler_overrides: HandlerDict | None = None
-    # Provider-level fields forwarded to every provider constructor.
-    install_root: Path | None = None
-    bin_dir: Path | None = None
-    euid: int | None = None
-    install_timeout: int | None = None
-    version_timeout: int | None = None
+    def cast(_type, value):
+        return value
 
 
 _NONE_STRINGS = frozenset({"", "none", "null"})
+_HANDLER_KEYS = frozenset({"abspath", "version", "install_args", "packages"})
+_VALUE_OPTIONS = frozenset(
+    {
+        "--lib",
+        "--binproviders",
+        "--overrides",
+        "--abspath",
+        "--version",
+        "--install-args",
+        "--packages",
+        "--postinstall-scripts",
+        "--min-release-age",
+        "--install-timeout",
+        "--version-timeout",
+        "--deps-from",
+        "--no-cache",
+        "--debug",
+        "--dry-run",
+    },
+)
+
+
+class ScriptOptions:
+    """Minimal option surface used before the full CLI is imported."""
+
+    dry_run = False
+    debug = False
+    no_cache = False
+    min_version = None
+    max_version = None
+    postinstall_scripts = None
+    min_release_age = None
+    overrides = None
+    install_root = None
+    bin_dir = None
+    euid = None
+    install_timeout = None
+    version_timeout = None
+
+    def __init__(self, *, lib_dir: str, provider_names: list[str]) -> None:
+        self.lib_dir = lib_dir
+        self.provider_names = provider_names
 
 
 def _none_or_stripped(raw: str | None) -> str | None:
-    """Return ``raw.strip()`` unless the value is the ``None`` /
-    ``'None'`` / ``'null'`` / empty-string sentinel.
-
-    Called from every CLI parser below as a single short-circuit so
-    pyright can narrow ``raw`` past the ``None`` branch and each parser
-    stays focused on its one-value-type conversion logic.
-    """
-
     if raw is None:
         return None
     stripped = raw.strip()
     return None if stripped.lower() in _NONE_STRINGS else stripped
 
 
-def _parse_min_version(raw: str | None) -> str | None:
-    return _none_or_stripped(raw)
+def _env_flag_is_true(name: str, env: Mapping[str, str] | None = None) -> bool:
+    env = os.environ if env is None else env
+    return env.get(name, "").strip().lower() in {"1", "true", "yes", "on"}
 
 
-def _parse_cli_bool(raw: str | None) -> bool | None:
-    stripped = _none_or_stripped(raw)
-    if stripped is None:
-        return None
-    lowered = stripped.lower()
-    if lowered in {"1", "true", "yes", "on"}:
-        return True
-    if lowered in {"0", "false", "no", "off"}:
-        return False
-    raise click.BadParameter(f"expected a bool or 'None', got {raw!r}")
+def _resolve_lib_dir(
+    raw_value: str | None,
+    env: MutableMapping[str, str] | None = None,
+) -> str:
+    env = os.environ if env is None else env
+    env_value = env.get("ABXPKG_LIB_DIR")
+    if _none_or_stripped(raw_value) is None and raw_value is not None:
+        env.pop("ABXPKG_LIB_DIR", None)
+        from .config import default_abxpkg_lib_dir
+
+        return os.path.realpath(
+            os.path.expanduser(default_abxpkg_lib_dir(as_path=False)),
+        )
+    if _none_or_stripped(env_value) is None and env_value is not None:
+        env.pop("ABXPKG_LIB_DIR", None)
+        from .config import default_abxpkg_lib_dir
+
+        return os.path.realpath(
+            os.path.expanduser(default_abxpkg_lib_dir(as_path=False)),
+        )
+
+    if raw_value or _none_or_stripped(env_value):
+        lib_dir = raw_value or str(env_value)
+    else:
+        from .config import default_abxpkg_lib_dir
+
+        lib_dir = os.fspath(default_abxpkg_lib_dir(as_path=False))
+    resolved = os.path.realpath(os.path.expanduser(lib_dir))
+    env["ABXPKG_LIB_DIR"] = resolved
+    return resolved
 
 
-def _parse_cli_float(raw: str | None) -> float | None:
-    stripped = _none_or_stripped(raw)
-    if stripped is None:
-        return None
-    try:
-        return float(stripped)
-    except ValueError as err:
-        raise click.BadParameter(f"expected a float or 'None', got {raw!r}") from err
+def merge_binary_overrides(
+    base: dict[str, Any] | None,
+    override: dict[str, Any] | None,
+) -> dict[str, Any] | None:
+    """Merge Binary.overrides maps with the second argument taking precedence."""
+
+    if not base:
+        return json.loads(json.dumps(override)) if override else None
+    merged = json.loads(json.dumps(base))
+    if not override:
+        return merged
+
+    stack: list[tuple[dict[str, Any], dict[str, Any]]] = [(merged, override)]
+    while stack:
+        target, source = stack.pop()
+        for key, value in source.items():
+            existing = target.get(key)
+            if isinstance(existing, dict) and isinstance(value, dict):
+                stack.append((existing, value))
+            else:
+                target[key] = value
+    return merged
 
 
-def _parse_cli_int(raw: str | None) -> int | None:
-    """Parse an integer from a CLI flag, accepting ``"10"`` and ``"10.0"``.
+def normalize_binary_overrides(
+    provider_names: list[str],
+    *,
+    overrides: dict[str, Any] | None = None,
+    handler_overrides: dict[str, Any] | None = None,
+) -> dict[str, Any] | None:
+    """Normalize every override spelling into Binary.overrides before use.
 
-    Rejects ``"10.5"`` (non-integer float) so typos don't silently
-    truncate. Returns None for the ``None``/``null``/empty sentinels.
+    Cache keys are derived from provider state, so CLI aliases like --abspath
+    and the equivalent --overrides JSON must converge before providers are
+    constructed. Keeping only one representation prevents stale-cache bugs
+    where two user-facing spellings accidentally assemble different contexts.
     """
 
-    stripped = _none_or_stripped(raw)
-    if stripped is None:
-        return None
-    try:
-        return int(stripped)
-    except ValueError:
-        pass
-    try:
-        as_float = float(stripped)
-    except ValueError as err:
-        raise click.BadParameter(
-            f"expected an int or 'None', got {raw!r}",
-        ) from err
-    as_int = int(as_float)
-    if as_float != as_int:
-        raise click.BadParameter(f"expected an int or 'None', got {raw!r}")
-    return as_int
-
-
-def _parse_overrides(raw: str | None) -> dict[str, Any] | None:
-    stripped = _none_or_stripped(raw)
-    if stripped is None:
-        return None
-    try:
-        data = json.loads(stripped)
-    except json.JSONDecodeError as err:
-        raise click.BadParameter(f"--overrides must be valid JSON: {err}") from err
-    if not isinstance(data, dict):
-        raise click.BadParameter("--overrides must be a JSON object")
-    return data
-
-
-def _parse_handler_override(raw: str | None) -> Any:
-    stripped = _none_or_stripped(raw)
-    if stripped is None:
-        return None
-    try:
-        return json.loads(stripped)
-    except json.JSONDecodeError:
-        return stripped
-
-
-def _parse_cli_path(raw: str | None) -> Path | None:
-    stripped = _none_or_stripped(raw)
-    if stripped is None:
-        return None
-    return Path(stripped).expanduser().resolve()
-
-
-# Click ``callback=`` adapter: run the supplied parser over every raw
-# click value so each option's final value is already typed (bool / int
-# / float / Path / dict) by the time it reaches any command callback.
-# build_cli_options, build_binary, and build_providers downstream only
-# ever see typed values — no string parsing below this layer.
-def _click_parse(parser: Callable[[str | None], Any]) -> Callable[..., Any]:
-    return lambda _ctx, _param, value: parser(value)
+    provider_defaults = (
+        {provider_name: dict(handler_overrides) for provider_name in provider_names}
+        if handler_overrides
+        else None
+    )
+    return merge_binary_overrides(provider_defaults, overrides)
 
 
 def parse_script_metadata(
-    script_path: Path,
+    script_path: str | os.PathLike[str],
     max_lines: int = 50,
 ) -> dict[str, Any] | None:
-    """Extract inline ``/// script`` metadata from a script file.
+    import tomllib
 
-    Scans the first *max_lines* lines for a ``/// script`` opening marker
-    and a closing ``///``.  Content lines between the markers are stripped
-    of their leading comment prefix (everything up to and including the
-    first whitespace) and the resulting text is parsed as TOML.
-
-    Works with any single-token comment prefix (``#``, ``//``, ``--``,
-    ``;``, ``/*``, …) — the prefix is never hard-coded; we simply discard
-    the first whitespace-delimited token on each content line.
-    """
-
+    script_path = os.fspath(script_path)
     try:
-        text = script_path.read_text(encoding="utf-8", errors="replace")
+        with open(script_path, encoding="utf-8", errors="replace") as script_file:
+            text = script_file.read()
     except OSError as err:
-        raise click.ClickException(f"cannot read script {script_path}: {err}") from err
+        raise RuntimeError(f"cannot read script {script_path}: {err}") from err
 
     lines = text.splitlines()
     scan_limit = min(len(lines), max_lines)
-
     block_start: int | None = None
     for i in range(scan_limit):
         if "/// script" in lines[i]:
             block_start = i + 1
             break
-
     if block_start is None:
         return None
 
@@ -212,1772 +180,1157 @@ def parse_script_metadata(
         if stripped.endswith("///") and "/// script" not in stripped:
             block_end = i
             break
-
     if block_end is None:
         return None
 
     toml_lines: list[str] = []
     for i in range(block_start, block_end):
-        stripped = lines[i].strip()
-        parts = stripped.split(None, 1)
-        if len(parts) < 2:
-            toml_lines.append("")
-        else:
-            toml_lines.append(parts[1])
+        parts = lines[i].strip().split(None, 1)
+        toml_lines.append(parts[1] if len(parts) > 1 else "")
 
     try:
         return tomllib.loads("\n".join(toml_lines))
     except Exception as err:
-        raise click.ClickException(
+        raise RuntimeError(
             f"invalid TOML in /// script block of {script_path}: {err}",
         ) from err
 
 
-def get_package_version() -> str:
+def _pop_option_value(argv: list[str], index: int) -> tuple[str | None, int]:
+    token = argv[index]
+    if "=" in token:
+        return token.split("=", 1)[1], index + 1
+    if index + 1 >= len(argv):
+        return None, index + 1
+    return argv[index + 1], index + 2
+
+
+def _parse_script_argv(
+    argv: list[str],
+) -> tuple[dict[str, str], str, str, list[str]] | None:
+    options: dict[str, str] = {}
+    i = 0
+    while i < len(argv):
+        token = argv[i]
+        if token in {"run", "exec"}:
+            i += 1
+            break
+        if token == "--update":
+            return None
+        if token == "--install":
+            i += 1
+            continue
+        if token.startswith("--"):
+            name = token.split("=", 1)[0]
+            if name in _VALUE_OPTIONS:
+                value, i = _pop_option_value(argv, i)
+                if value is not None:
+                    options[name] = value
+                continue
+            i += 1
+            continue
+        return None
+    else:
+        return None
+
+    script_mode = False
+    while i < len(argv):
+        token = argv[i]
+        if token == "--script":
+            script_mode = True
+            i += 1
+            continue
+        if token == "--install":
+            i += 1
+            continue
+        if token == "--update":
+            return None
+        if token.startswith("--"):
+            name = token.split("=", 1)[0]
+            if name in _VALUE_OPTIONS:
+                value, i = _pop_option_value(argv, i)
+                if value is not None:
+                    options[name] = value
+                continue
+            i += 1
+            continue
+        break
+
+    if not script_mode or i + 1 >= len(argv):
+        return None
+    binary_name = argv[i]
+    script_args = argv[i + 1 :]
+    return options, binary_name, script_args[0], script_args
+
+
+def _expand_dependency_value(value: Any, values: dict[str, str]) -> Any:
+    if isinstance(value, str):
+        return re.sub(
+            r"\{([A-Za-z_][A-Za-z0-9_]*)\}",
+            lambda match: values.get(match.group(1), match.group(0)),
+            value,
+        )
+    if isinstance(value, list):
+        return [_expand_dependency_value(item, values) for item in value]
+    if isinstance(value, dict):
+        return {
+            str(key): _expand_dependency_value(item, values)
+            for key, item in value.items()
+        }
+    return value
+
+
+def _deps_from_config_specs(
+    raw_specs: list[str] | tuple[str, ...],
+    *,
+    base_path: str | os.PathLike[str],
+    lib_dir: str | os.PathLike[str],
+    env: Mapping[str, str] | None = None,
+) -> list[Any]:
+    from pathlib import Path
+
+    deps: list[Any] = []
+    values = {
+        key: str(value) for key, value in (os.environ if env is None else env).items()
+    }
+    values["ABXPKG_LIB_DIR"] = os.fspath(lib_dir)
+    for raw_spec_group in raw_specs:
+        for raw_spec in str(raw_spec_group or "").split(","):
+            spec = raw_spec.strip()
+            if not spec:
+                continue
+            raw_path, _, selector = spec.partition(":")
+            deps_path = Path(raw_path)
+            if not deps_path.is_absolute():
+                deps_path = Path(base_path) / deps_path
+            root = json.loads(deps_path.read_text())
+            selected: Any = root
+            for part in (selector or "dependencies").split("."):
+                selected = selected[part]
+
+            properties = root.get("properties") if isinstance(root, dict) else None
+            if isinstance(properties, dict):
+                for key, prop in properties.items():
+                    if (
+                        key not in values
+                        and isinstance(prop, dict)
+                        and "default" in prop
+                    ):
+                        values[str(key)] = str(prop["default"])
+
+            selected_items = selected if isinstance(selected, list) else [selected]
+            for selected_item in selected_items:
+                expanded = _expand_dependency_value(selected_item, values)
+                if isinstance(selected_item, dict) and isinstance(expanded, dict):
+                    template_name = str(selected_item.get("name") or "").strip()
+                    template_match = re.fullmatch(
+                        r"\{([A-Za-z_][A-Za-z0-9_]*)\}",
+                        template_name,
+                    )
+                    if template_match:
+                        expanded = dict(expanded)
+                        env_key = template_match.group(1)
+                        expanded["_abxpkg_env_key"] = env_key
+                        prop = (
+                            properties.get(env_key)
+                            if isinstance(properties, dict)
+                            else None
+                        )
+                        if isinstance(prop, dict) and isinstance(
+                            prop.get("default"),
+                            str,
+                        ):
+                            expanded["_abxpkg_declared_name"] = prop["default"]
+                deps.append(expanded)
+    return deps
+
+
+def _script_cache_context(
+    raw_options: dict[str, str],
+    binary_name: str,
+    script_path: str | os.PathLike[str],
+    meta: dict[str, Any],
+    options: Any,
+    explicit_provider_selection: bool,
+    env: Mapping[str, str] | None = None,
+) -> str | None:
+    from pathlib import Path
+
+    env = os.environ if env is None else env
+    if set(raw_options) - {"--lib", "--binproviders", "--deps-from"}:
+        return None
+    base_context = warm_run_context(options, binary_name, env)
+    if base_context is None:
+        return None
+
+    resolved_script = Path(script_path).expanduser().resolve(strict=False)
     try:
-        return metadata.version("abxpkg")
-    except metadata.PackageNotFoundError:
-        pyproject_path = Path(__file__).resolve().parent.parent / "pyproject.toml"
-        with pyproject_path.open("rb") as pyproject_file:
-            project = tomllib.load(pyproject_file)
-        return str(project["project"]["version"])
+        dependencies = _deps_from_config_specs(
+            (raw_options.get("--deps-from", ""),),
+            base_path=resolved_script.parent,
+            lib_dir=options.lib_dir,
+            env=env,
+        )
+    except (OSError, KeyError, json.JSONDecodeError):
+        return None
+    tool_section = meta.get("tool")
+    tool_config = (
+        tool_section.get("abxpkg", {}) if isinstance(tool_section, dict) else {}
+    )
+    tool_env_names = sorted(
+        str(key) for key in tool_config if key != "runtime_binproviders"
+    )
+    projected_bin_dir = os.path.abspath(os.path.join(options.lib_dir, "env", "bin"))
+    caller_path = os.pathsep.join(
+        entry
+        for entry in env.get("PATH", "").split(os.pathsep)
+        if not entry or os.path.abspath(entry) != projected_bin_dir
+    )
+    context = json.dumps(
+        {
+            "base": json.loads(base_context),
+            "binary_name": binary_name,
+            "script_path": str(resolved_script),
+            "dependencies": dependencies,
+            "exec_env_inputs": {
+                "PATH": caller_path,
+                **{
+                    name: env.get(name)
+                    for name in ("NODE_PATH", "PYTHONPATH", "LD_LIBRARY_PATH")
+                },
+            },
+            "explicit_provider_selection": explicit_provider_selection,
+            "metadata": meta,
+            "tool_env": {name: env.get(name) for name in tool_env_names},
+        },
+        separators=(",", ":"),
+        sort_keys=True,
+    )
+    return context
 
 
-def resolve_lib_dir(raw_value: str | Path | None) -> Path:
-    env_value = os.environ.get("ABXPKG_LIB_DIR")
-    raw_str = raw_value if isinstance(raw_value, str) else None
-    if raw_str is not None and _none_or_stripped(raw_str) is None:
-        os.environ.pop("ABXPKG_LIB_DIR", None)
-        return DEFAULT_LIB_DIR.expanduser().resolve()
-    if env_value is not None and _none_or_stripped(env_value) is None:
-        os.environ.pop("ABXPKG_LIB_DIR", None)
-        return DEFAULT_LIB_DIR.expanduser().resolve()
+def warm_run_context(
+    options: Any,
+    binary_name: str | None,
+    env: Mapping[str, str] | None = None,
+) -> str | None:
+    """Return the canonical context for CLI runs eligible for direct cache exec."""
+    if any(
+        (
+            options.dry_run,
+            options.debug,
+            options.no_cache,
+            options.min_version is not None,
+            options.max_version is not None,
+            options.postinstall_scripts is not None,
+            options.min_release_age is not None,
+            options.overrides is not None,
+            options.install_root is not None,
+            options.bin_dir is not None,
+            options.euid is not None,
+            options.install_timeout is not None,
+            options.version_timeout is not None,
+        ),
+    ):
+        return None
+    from .config import abxpkg_cache_env
 
-    lib_dir = Path(raw_value or _none_or_stripped(env_value) or DEFAULT_LIB_DIR)
-    resolved = lib_dir.expanduser().resolve()
-    os.environ["ABXPKG_LIB_DIR"] = str(resolved)
+    context = {
+        "lib_dir": str(options.lib_dir),
+        "provider_names": list(options.provider_names),
+        "abxpkg_env": abxpkg_cache_env(os.environ if env is None else env),
+    }
+    if binary_name is None:
+        if not (os.environ if env is None else env).get("ABXPKG_LIB_DIR"):
+            return None
+        # Environment plans depend on the importing runtime and cwd even when
+        # no particular executable was requested. Never share them with runs.
+        context.update(
+            command="env",
+            cwd=os.getcwd(),
+            runtime_prefix=sys.prefix,
+            runtime_executable=sys.executable,
+        )
+    if binary_name in {"python", "python3"} and "env" in options.provider_names:
+        context["runtime_prefix"] = os.path.abspath(sys.prefix)
+    return json.dumps(
+        context,
+        separators=(",", ":"),
+        sort_keys=True,
+    )
+
+
+def _parse_warm_argv(
+    argv: list[str],
+) -> tuple[str, str | None, str | None, str, list[str]] | None:
+    lib_dir: str | None = None
+    provider_names: str | None = None
+    command: str | None = None
+    env_args: list[str] = []
+    i = 0
+    while i < len(argv):
+        token = argv[i]
+        if command is None and token in {
+            "load",
+            "install",
+            "add",
+            "run",
+            "exec",
+            "env",
+        }:
+            command = token
+            i += 1
+            continue
+        if token.startswith("--lib") or token.startswith("--binproviders"):
+            name = token.split("=", 1)[0]
+            if name not in {"--lib", "--binproviders"}:
+                return None
+            value, i = _pop_option_value(argv, i)
+            if value is None:
+                return None
+            if name == "--lib":
+                lib_dir = value
+            else:
+                provider_names = value
+            continue
+        if command == "env":
+            if token != "--json":
+                return None
+            env_args.append(token)
+            i += 1
+            continue
+        if token.startswith("-") or command is None:
+            return None
+        return command, lib_dir, provider_names, token, argv[i + 1 :]
+    return (
+        (command, lib_dir, provider_names, "", env_args) if command == "env" else None
+    )
+
+
+def _script_request(
+    dependency: object,
+    default_provider_names: list[str],
+) -> tuple[dict[str, object], list[str], str | None, str | None] | None:
+    request = {"name": dependency} if isinstance(dependency, str) else None
+    if isinstance(dependency, dict):
+        typed_dependency = cast(dict[str, object], dependency)
+        if "name" in typed_dependency:
+            request = typed_dependency
+    if request is None:
+        return None
+    if not isinstance(request.get("name"), str) or not request["name"]:
+        raise ValueError("invalid binary name")
+    raw_provider_names = (
+        request["binproviders"] if "binproviders" in request else default_provider_names
+    )
+    if isinstance(raw_provider_names, str):
+        provider_names = [
+            name.strip() for name in raw_provider_names.split(",") if name.strip()
+        ]
+    elif isinstance(raw_provider_names, list):
+        provider_names = [
+            str(name).strip() for name in raw_provider_names if str(name).strip()
+        ]
+    else:
+        raise ValueError("invalid binary providers")
+    if not provider_names or any(
+        re.fullmatch(r"[a-z][a-z0-9_-]*", name) is None for name in provider_names
+    ):
+        raise ValueError("invalid binary providers")
+    request = dict(request)
+    request["binproviders"] = provider_names
+    env_key = request.pop("_abxpkg_env_key", None)
+    declared_name = request.pop("_abxpkg_declared_name", None)
+    return (
+        request,
+        provider_names,
+        str(env_key) if env_key else None,
+        str(declared_name) if declared_name else None,
+    )
+
+
+def _cached_request_projection(
+    lib_dir: str | os.PathLike[str],
+    request: dict[str, object],
+    provider_names: list[str],
+    *,
+    ignored_env_base_keys: tuple[str, ...] = (),
+    base_env: Mapping[str, str] | None = None,
+) -> tuple[dict[str, object], dict[str, object], str, dict[str, str]] | None:
+    from .config import _load_cached_request_projection
+
+    return _load_cached_request_projection(
+        lib_dir,
+        request,
+        provider_names,
+        base_env=base_env,
+        ignored_env_base_keys=ignored_env_base_keys,
+    )
+
+
+def _cached_script_request_projection(
+    lib_dir: str | os.PathLike[str],
+    request: dict[str, object],
+    provider_names: list[str],
+    env_key: str | None,
+    declared_name: str | None,
+    base_env: Mapping[str, str] | None = None,
+) -> tuple[dict[str, object], dict[str, object], str, dict[str, str]] | None:
+    resolved = _cached_request_projection(
+        lib_dir,
+        request,
+        provider_names,
+        ignored_env_base_keys=(env_key,) if env_key else (),
+        base_env=base_env,
+    )
+    requested_name = request.get("name")
+    if (
+        resolved is not None
+        or declared_name is None
+        or not isinstance(requested_name, str)
+        or not os.path.isabs(requested_name)
+    ):
+        return resolved
+
+    # Schema aliases need not equal the executable basename. Preserve that
+    # declared identity after hydration, but prove it still names the requested
+    # file below; a same-named installation elsewhere must not satisfy the pin.
+    declared_request = {**request, "name": declared_name}
+    resolved = _cached_request_projection(
+        lib_dir,
+        declared_request,
+        provider_names,
+        ignored_env_base_keys=(env_key,) if env_key else (),
+        base_env=base_env,
+    )
+    if resolved is None:
+        return None
+    record = resolved[0]
+    resolved_abspath = record.get("abspath")
+    if not isinstance(resolved_abspath, str) or os.path.realpath(
+        resolved_abspath,
+    ) != os.path.realpath(requested_name):
+        return None
     return resolved
 
 
-def parse_provider_names(raw_value: str | None) -> list[str]:
-    if raw_value is None:
-        env_value = os.environ.get("ABXPKG_BINPROVIDERS")
-        if env_value is None:
-            return list(DEFAULT_PROVIDER_NAMES)
-        raw_value = env_value
-
-    provider_names: list[str] = []
-    seen: set[str] = set()
-    for raw_name in raw_value.split(","):
-        name = raw_name.strip()
-        if not name or name in seen:
-            continue
-        provider_names.append(name)
-        seen.add(name)
-
-    if not provider_names:
-        raise click.BadParameter("expected at least one provider name")
-
-    invalid = [name for name in provider_names if name not in PROVIDER_CLASS_BY_NAME]
-    if invalid:
-        valid = ", ".join(ALL_PROVIDER_NAMES)
-        invalid_names = ", ".join(invalid)
-        raise click.BadParameter(
-            f"unknown provider name(s): {invalid_names}. Valid providers: {valid}",
-        )
-
-    return provider_names
-
-
-def resolve_dry_run(flag_value: bool | None) -> bool:
-    if flag_value is not None:
-        return flag_value
-    return env_flag_is_true("ABXPKG_DRY_RUN") or env_flag_is_true("DRY_RUN")
-
-
-def resolve_debug(flag_value: bool | None) -> bool:
-    if flag_value is not None:
-        return flag_value
-    return env_flag_is_true("ABXPKG_DEBUG")
-
-
-def resolve_no_cache(flag_value: bool | None) -> bool:
-    if flag_value is not None:
-        return flag_value
-    return env_flag_is_true("ABXPKG_NO_CACHE")
-
-
-def build_providers(
+def _cached_records(
+    lib_dir: str | os.PathLike[str],
     provider_names: list[str],
+    binary_name: str,
     *,
-    dry_run: bool = False,
-    install_root: Path | None = None,
-    bin_dir: Path | None = None,
-    euid: int | None = None,
-    install_timeout: int | None = None,
-    version_timeout: int | None = None,
-) -> list[BinProvider]:
-    providers: list[BinProvider] = []
-    for provider_name in provider_names:
-        provider_class = PROVIDER_CLASS_BY_NAME[provider_name]
-        provider_kwargs: dict[str, Any] = {"dry_run": dry_run}
-        if euid is not None:
-            provider_kwargs["euid"] = euid
-        if install_timeout is not None:
-            provider_kwargs["install_timeout"] = install_timeout
-        if version_timeout is not None:
-            provider_kwargs["version_timeout"] = version_timeout
-        # User-supplied --install-root overrides the provider's default.
-        # Otherwise each provider resolves its own install_root from
-        # ABXPKG_LIB_DIR (set by resolve_lib_dir) via default_factory.
-        if install_root is not None:
-            provider_kwargs["install_root"] = install_root
-        if bin_dir is not None:
-            provider_kwargs["bin_dir"] = bin_dir
-        providers.append(provider_class(**provider_kwargs))
-    return providers
+    base_env: Mapping[str, str] | None = None,
+):
+    from .config import _cached_records as records
+
+    yield from records(lib_dir, provider_names, binary_name, base_env=base_env)
 
 
-def build_binary(binary_name: str, options: CliOptions, *, dry_run: bool) -> Binary:
-    merged_overrides = options.overrides
-    if options.handler_overrides:
-        merged_overrides = {
-            provider_name: dict(options.handler_overrides)
-            for provider_name in options.provider_names
-        }
-        if options.overrides:
-
-            def merge_dicts(
-                base: dict[str, Any],
-                override: dict[str, Any],
-            ) -> dict[str, Any]:
-                merged: dict[str, Any] = dict(base)
-                for key, value in override.items():
-                    existing = merged.get(key)
-                    if isinstance(existing, dict) and isinstance(value, dict):
-                        merged[key] = merge_dicts(existing, value)
-                    else:
-                        merged[key] = value
-                return merged
-
-            for provider_name, provider_overrides in options.overrides.items():
-                existing = merged_overrides.get(provider_name, {})
-                if isinstance(existing, dict) and isinstance(provider_overrides, dict):
-                    merged_overrides[provider_name] = merge_dicts(
-                        existing,
-                        provider_overrides,
-                    )
-                else:
-                    merged_overrides[provider_name] = provider_overrides
-
-    binary_kwargs: dict[str, Any] = {
+def _cached_script_requests_target(
+    *,
+    lib_dir: str | os.PathLike[str],
+    provider_names: list[str],
+    binary_name: str,
+    dependencies: list[object],
+    explicit_provider_selection: bool,
+    script_args: list[str],
+    env: Mapping[str, str],
+    cwd: str,
+) -> tuple[str, list[str], dict[str, str]] | None:
+    resolved_dependencies: list[
+        tuple[dict[str, object], dict[str, object], str | None]
+    ] = []
+    target_request: dict[str, object] = {
         "name": binary_name,
-        "binproviders": build_providers(
-            options.provider_names,
-            dry_run=dry_run,
-            install_root=options.install_root,
-            bin_dir=options.bin_dir,
-            euid=options.euid,
-            install_timeout=options.install_timeout,
-            version_timeout=options.version_timeout,
-        ),
+        "binproviders": provider_names,
     }
-    # Binary's field validators coerce str → SemVer, dict → BinaryOverrides,
-    # etc., so just forward the parsed values verbatim. Binary.install /
-    # update then propagate postinstall_scripts /
-    # min_release_age to each provider's install() kwarg, where the
-    # existing ``supports_postinstall_disable`` / ``supports_min_release_age``
-    # warn-and-ignore path fires for providers that can't enforce them.
-    for key, value in (
-        ("min_version", options.min_version),
-        ("postinstall_scripts", options.postinstall_scripts),
-        ("min_release_age", options.min_release_age),
-        ("overrides", merged_overrides),
-    ):
-        if value is not None:
-            binary_kwargs[key] = value
-    return Binary(**binary_kwargs)
+    target_provider_names = provider_names
+    target_env_key: str | None = None
+    target_declared_name: str | None = None
+    target_declaration_seen = False
 
-
-def build_cli_options(
-    ctx: click.Context | None,
-    *,
-    lib_dir: str | None,
-    global_mode: bool | None,
-    binproviders: str | None,
-    dry_run: bool | None,
-    debug: bool | None,
-    no_cache: bool | None,
-    min_version: str | None,
-    abspath_override: Any = None,
-    version_override: Any = None,
-    install_args_override: Any = None,
-    packages_override: Any = None,
-    postinstall_scripts: bool | None,
-    min_release_age: float | None,
-    overrides: dict[str, Any] | None,
-    install_root: Path | None,
-    bin_dir: Path | None,
-    euid: int | None,
-    install_timeout: int | None,
-    version_timeout: int | None,
-) -> CliOptions:
-    """Single entry-point used by the group callback and every subcommand.
-
-    All CLI flag values arrive here already typed — click's per-option
-    ``callback=`` parsers run first, so there's no string-to-bool /
-    string-to-int / JSON-decode work left at this layer. Every field is
-    forwarded verbatim into the returned ``CliOptions``; Binary /
-    BinProvider constructors downstream honor them via the existing
-    kwarg paths, and the warn-and-ignore machinery in
-    ``BinProvider.__init__`` / ``BinProvider.install`` handles providers
-    that can't enforce a given option.
-
-    Subcommand-level values override the group-level values on
-    ``ctx.obj['group_options']`` field-by-field; if ``ctx`` is ``None``
-    (the group callback itself), values are taken as-is.
-    """
-
-    group: CliOptions | None = (
-        cast(CliOptions, ctx.obj["group_options"])
-        if ctx is not None and ctx.obj and "group_options" in ctx.obj
-        else None
-    )
-
-    def _override(value: Any, group_value: Any) -> Any:
-        """Inherit from group unless the subcommand supplied a value."""
-        return group_value if value is None else value
-
-    if global_mode is True:
-        lib_dir = "None"
-
-    handler_overrides: HandlerDict | None = None
-    for key, value in (
-        ("abspath", abspath_override),
-        ("version", version_override),
-        ("install_args", install_args_override),
-        ("packages", packages_override),
-    ):
-        if value is None:
+    for dependency in dependencies:
+        try:
+            parsed = _script_request(dependency, provider_names)
+        except ValueError:
+            return None
+        if parsed is None:
             continue
-        if handler_overrides is None:
-            handler_overrides = {}
-        handler_overrides[key] = value
-
-    if group is None:
-        provider_names = parse_provider_names(binproviders)
-        os.environ["ABXPKG_BINPROVIDERS"] = ",".join(provider_names)
-        return CliOptions(
-            lib_dir=resolve_lib_dir(lib_dir),
-            provider_names=provider_names,
-            dry_run=resolve_dry_run(dry_run),
-            debug=resolve_debug(debug),
-            no_cache=resolve_no_cache(no_cache),
-            min_version=min_version,
-            handler_overrides=handler_overrides,
-            postinstall_scripts=postinstall_scripts,
-            min_release_age=min_release_age,
-            overrides=overrides,
-            install_root=install_root,
-            bin_dir=bin_dir,
-            euid=euid,
-            install_timeout=install_timeout,
-            version_timeout=version_timeout,
+        request, dependency_provider_names, env_key, declared_name = parsed
+        if request["name"] == binary_name or declared_name == binary_name:
+            if target_declaration_seen:
+                return None
+            target_declaration_seen = True
+            target_request = request
+            target_env_key = env_key
+            if explicit_provider_selection:
+                target_request["binproviders"] = provider_names
+            else:
+                target_provider_names = dependency_provider_names
+            target_declared_name = declared_name
+            continue
+        resolved = _cached_script_request_projection(
+            lib_dir,
+            request,
+            dependency_provider_names,
+            env_key,
+            declared_name,
+            env,
         )
-    provider_names = (
-        group.provider_names
-        if binproviders is None
-        else parse_provider_names(binproviders)
+        if resolved is None:
+            return None
+        record, projection, _exec_abspath, _validation_env = resolved
+        resolved_dependencies.append((record, projection, env_key))
+
+    target = _cached_script_request_projection(
+        lib_dir,
+        target_request,
+        target_provider_names,
+        target_env_key,
+        target_declared_name,
+        env,
     )
-    os.environ["ABXPKG_BINPROVIDERS"] = ",".join(provider_names)
-    return CliOptions(
-        lib_dir=(
-            group.lib_dir
-            if lib_dir is None
-            else resolve_lib_dir("None" if global_mode is True else lib_dir)
-        ),
-        provider_names=provider_names,
-        dry_run=_override(dry_run, group.dry_run),
-        debug=_override(debug, group.debug),
-        no_cache=_override(no_cache, group.no_cache),
-        min_version=_override(min_version, group.min_version),
-        handler_overrides=(
-            group.handler_overrides
-            if handler_overrides is None
-            else {
-                **(group.handler_overrides or {}),
-                **handler_overrides,
-            }
-        ),
-        postinstall_scripts=_override(postinstall_scripts, group.postinstall_scripts),
-        min_release_age=_override(min_release_age, group.min_release_age),
-        overrides=_override(overrides, group.overrides),
-        install_root=_override(install_root, group.install_root),
-        bin_dir=_override(bin_dir, group.bin_dir),
-        euid=_override(euid, group.euid),
-        install_timeout=_override(install_timeout, group.install_timeout),
-        version_timeout=_override(version_timeout, group.version_timeout),
-    )
-
-
-def _stream_is_tty(stream: Any) -> bool:
-    return bool(getattr(stream, "isatty", lambda: False)())
-
-
-def is_interactive_tty() -> bool:
-    return _stream_is_tty(sys.stdin) and _stream_is_tty(sys.stderr)
-
-
-def _console_for_stream(*, err: bool):
-    stream = sys.stderr if err else sys.stdout
-    if not (RICH_INSTALLED and _stream_is_tty(stream)):
+    if target is None:
         return None
-    from rich.console import Console
-    from rich.highlighter import ReprHighlighter
-
-    return Console(
-        file=stream,
-        highlighter=ReprHighlighter(),
-        theme=Theme(
-            {
-                "repr.str": "#87af87",
-                "repr.path": "#87af87",
-                "repr.filename": "#87af87",
-                "repr.url": "#87af87",
-            },
-        ),
-    )
-
-
-def _echo(message: Any, *, err: bool = False) -> None:
-    console = _console_for_stream(err=err)
-    if console is not None:
-        if isinstance(message, str):
-            console.print(ReprHighlighter()(Text.from_ansi(message)), highlight=False)
-        else:
-            console.print(message, highlight=False)
-        return
-    click.echo(str(message), err=err)
-
-
-class _CliRichHandler(RichHandler):
-    _STDERR_PAYLOAD_PREFIX = "  \x1b[2;31m>\x1b[0m "
-    _STDOUT_PAYLOAD_PREFIX = "  > "
-
-    def render_message(
-        self,
-        record: py_logging.LogRecord,
-        message: str,
-    ) -> Text:
-        contains_ansi = "\x1b[" in message
-        lines = message.splitlines()
-        highlighter = (
-            getattr(record, "highlighter", None)
-            or self.highlighter
-            or getattr(self.console, "highlighter", None)
-        )
-        has_completed_process_payload = any(
-            line.lstrip(" ").startswith("> ")
-            or line.lstrip(" ").startswith(self._STDERR_PAYLOAD_PREFIX.strip())
-            for line in lines
-        )
-        if contains_ansi or has_completed_process_payload:
-            message_text = Text()
-            for idx, line in enumerate(lines):
-                indent = line[: len(line) - len(line.lstrip(" "))]
-                stripped = line[len(indent) :]
-                if stripped.startswith(self._STDERR_PAYLOAD_PREFIX.strip()):
-                    message_text.append(indent)
-                    message_text.append(">", style="red")
-                    message_text.append(
-                        " " + stripped[len(self._STDERR_PAYLOAD_PREFIX.strip()) :],
-                        style="grey42",
-                    )
-                elif stripped.startswith(self._STDOUT_PAYLOAD_PREFIX.strip()):
-                    message_text.append(indent + stripped, style="grey42")
-                elif "\x1b[" in line:
-                    line_text = Text.from_ansi(line)
-                    if highlighter:
-                        line_text = highlighter(line_text)
-                    plain = line_text.plain
-                    for match in re.finditer(
-                        r"(?<![\w.])([A-Za-z_][\w]*)\.([A-Za-z_][\w]*)(?=\()",
-                        plain,
-                    ):
-                        method_name = match.group(2)
-                        method_start = match.start(2)
-                        method_end = match.end(2)
-                        if "cache" in method_name:
-                            line_text.stylize("#4e4e4e", method_start, method_end)
-                        elif method_name in {
-                            "install",
-                            "update",
-                            "uninstall",
-                            "exec",
-                        }:
-                            line_text.stylize("#d78700", method_start, method_end)
-                        elif method_name == "load" or method_name.startswith("get_"):
-                            line_text.stylize("#2e8b57", method_start, method_end)
-                    message_text.append_text(line_text)
-                else:
-                    line_text = Text(line)
-                    if highlighter:
-                        line_text = highlighter(line_text)
-                    plain = line_text.plain
-                    for match in re.finditer(
-                        r"(?<![\w.])([A-Za-z_][\w]*)\.([A-Za-z_][\w]*)(?=\()",
-                        plain,
-                    ):
-                        method_name = match.group(2)
-                        method_start = match.start(2)
-                        method_end = match.end(2)
-                        if "cache" in method_name:
-                            line_text.stylize("#4e4e4e", method_start, method_end)
-                        elif method_name in {
-                            "install",
-                            "update",
-                            "uninstall",
-                            "exec",
-                        }:
-                            line_text.stylize("#d78700", method_start, method_end)
-                        elif method_name == "load" or method_name.startswith("get_"):
-                            line_text.stylize("#2e8b57", method_start, method_end)
-                    message_text.append_text(line_text)
-                if idx < len(lines) - 1:
-                    message_text.append("\n")
-        else:
-            message_text = Text.from_ansi(message)
-            if highlighter:
-                message_text = highlighter(message_text)
-            plain = message_text.plain
-            for match in re.finditer(
-                r"(?<![\w.])([A-Za-z_][\w]*)\.([A-Za-z_][\w]*)(?=\()",
-                plain,
-            ):
-                method_name = match.group(2)
-                method_start = match.start(2)
-                method_end = match.end(2)
-                if "cache" in method_name:
-                    message_text.stylize("#4e4e4e", method_start, method_end)
-                elif method_name in {"install", "update", "uninstall", "exec"}:
-                    message_text.stylize("#d78700", method_start, method_end)
-                elif method_name == "load" or method_name.startswith("get_"):
-                    message_text.stylize("#2e8b57", method_start, method_end)
-        if self.keywords is None:
-            self.keywords = self.KEYWORDS
-        if self.keywords:
-            message_text.highlight_words(self.keywords, "logging.keyword")
-        message_text.stylize("dim")
-        return message_text
-
-
-class _CliDuplicateStdoutFilter(py_logging.Filter):
-    def filter(self, record: py_logging.LogRecord) -> bool:
-        return not bool(getattr(record, "abx_cli_duplicate_stdout", False))
-
-
-def configure_cli_logging(*, debug: bool) -> None:
-    level = "DEBUG" if debug else "INFO"
-    console = _console_for_stream(err=True)
-    duplicate_stdout_filter = _CliDuplicateStdoutFilter()
-    if console is not None:
-        handler = _CliRichHandler(
-            console=console,
-            markup=False,
-            show_time=False,
-            show_level=False,
-            show_path=False,
-            highlighter=ReprHighlighter(),
-        )
-        handler.addFilter(duplicate_stdout_filter)
-        configure_logging(
-            level=level,
-            handler=handler,
-            fmt="%(message)s",
-            replace_handlers=True,
-        )
-        return
-    handler = py_logging.StreamHandler(sys.stderr)
-    handler.addFilter(duplicate_stdout_filter)
-    configure_logging(
-        level=level,
-        handler=handler,
-        fmt="%(message)s",
-        replace_handlers=True,
-    )
-
-
-def format_error(err: Exception) -> str:
-    return format_exception_with_output(err)
-
-
-def cached_binaries(
-    options: CliOptions,
-    names: tuple[str, ...] = (),
-    providers: Iterable[BinProvider] | None = None,
-) -> list[tuple[str, str, str, Path, str, str]]:
-    records: list[tuple[str, str, str, Path, str, str]] = []
-    selected_names = set(names)
-    provider_instances = tuple(
-        providers
-        if providers is not None
-        else build_providers(
-            options.provider_names,
-            dry_run=False,
-            install_root=options.install_root,
-            bin_dir=options.bin_dir,
-            euid=options.euid,
-            install_timeout=options.install_timeout,
-            version_timeout=options.version_timeout,
-        ),
-    )
-    for provider in provider_instances:
-        provider_name = provider.name
-        derived_env_path = provider.derived_env_path
-        if derived_env_path is None or not derived_env_path.is_file():
-            continue
-        cache = load_derived_cache(derived_env_path)
-        installer_bin = cast(
-            str,
-            type(provider).model_fields["INSTALLER_BIN"].default,
-        )
-        for cache_key, record in sorted(cache.items()):
-            if not isinstance(record, dict):
-                continue
-
-            cached_provider_name = record.get("provider_name")
-            cached_bin_name = record.get("bin_name")
-            cached_abspath = record.get("abspath")
-            if (
-                not isinstance(cached_provider_name, str)
-                or not isinstance(cached_bin_name, str)
-                or not isinstance(cached_abspath, str)
-            ):
-                try:
-                    cached_provider_name, cached_bin_name, cached_abspath = json.loads(
-                        cache_key,
-                    )
-                except Exception:
-                    continue
-            if (
-                cached_provider_name != provider_name
-                or not isinstance(cached_bin_name, str)
-                or not isinstance(cached_abspath, str)
-            ):
-                continue
-            if names:
-                if provider_name in selected_names:
-                    pass
-                elif cached_bin_name == installer_bin:
-                    continue
-                elif cached_bin_name not in selected_names:
-                    continue
-
-            version = record.get("loaded_version")
-            resolved_provider_name = record.get("resolved_provider_name")
-            cache_kind = record.get("cache_kind")
-            if not isinstance(version, str):
-                continue
-            if not isinstance(resolved_provider_name, str):
-                resolved_provider_name = provider_name
-            if not isinstance(cache_kind, str):
-                cache_kind = (
-                    "dependency" if cached_bin_name == installer_bin else "binary"
-                )
-
-            abspath_path = Path(cached_abspath)
-            if not abspath_path.exists():
-                continue
-
-            records.append(
-                (
-                    provider_name,
-                    resolved_provider_name,
-                    cached_bin_name,
-                    abspath_path,
-                    version,
-                    cache_kind,
-                ),
-            )
-
-    return records
-
-
-def list_cached_binaries(
-    options: CliOptions,
-    names: tuple[str, ...] = (),
-) -> list[str]:
-    providers = tuple(
-        build_providers(
-            options.provider_names,
-            dry_run=False,
-            install_root=options.install_root,
-            bin_dir=options.bin_dir,
-            euid=options.euid,
-            install_timeout=options.install_timeout,
-            version_timeout=options.version_timeout,
-        ),
-    )
-    installer_lines: list[str] = []
-    binary_lines: list[str] = []
-    seen_installer_lines: set[str] = set()
-    seen_binary_lines: set[str] = set()
-    for (
-        _cache_owner,
-        resolved_provider_name,
-        _bin_name,
-        abspath,
-        version,
-        _cache_kind,
-    ) in cached_binaries(options, names, providers=providers):
-        line = format_loaded_binary_line(
-            version,
-            abspath,
-            resolved_provider_name,
-            _bin_name,
-        )
-        installer_bin = cast(
-            str,
-            PROVIDER_CLASS_BY_NAME[_cache_owner].model_fields["INSTALLER_BIN"].default,
-        )
-        if _bin_name == installer_bin:
-            if line in seen_installer_lines:
-                continue
-            seen_installer_lines.add(line)
-            installer_lines.append(line)
-        else:
-            if line in seen_binary_lines or line in seen_installer_lines:
-                continue
-            seen_binary_lines.add(line)
-            binary_lines.append(line)
-    if installer_lines and binary_lines:
-        return [*installer_lines, "", *binary_lines]
-    return installer_lines or binary_lines
-
-
-def version_report(options: CliOptions):
-    highlighter = ReprHighlighter()
-    all_providers = build_providers(
-        list(ALL_PROVIDER_NAMES),
-        dry_run=False,
-        install_root=options.install_root,
-        bin_dir=options.bin_dir,
-        euid=options.euid,
-        install_timeout=options.install_timeout,
-        version_timeout=options.version_timeout,
-    )
-    install_timeout = all_providers[0].install_timeout if all_providers else 120
-    version_timeout = all_providers[0].version_timeout if all_providers else 10
-
-    def render_env_value(value: Any) -> str:
-        if isinstance(value, Path):
-            return summarize_value(value, 10_000)
-        if isinstance(value, str):
-            return (
-                summarize_value(value, 10_000)
-                if os.sep in value or value.startswith(("~", ".", "/"))
-                else value
-            )
-        return str(value)
-
-    yield get_package_version()
-    summary_line = Text()
-
-    def append_part(
-        text: str,
-        *,
-        style: str | None = None,
-    ) -> None:
-        if summary_line:
-            summary_line.append(" ")
-        summary_line.append(text, style=style)
-
-    def append_env_var(name: str, value: Any, prefix: str = " ") -> None:
-        if summary_line:
-            summary_line.append(prefix)
-        summary_line.append(
-            f"{name}=",
-            style="green" if name in _INITIAL_ENV else "grey42",
-        )
-        summary_line.append(render_env_value(value))
-
-    append_part(f"ARCH={platform.machine()}")
-    append_part(f"OS={platform.system()}")
-    append_part(f"PLATFORM={platform.platform()}")
-    append_part(
-        f"PYTHON={sys.implementation.name.title()}-{'.'.join(map(str, sys.version_info[:3]))}",
-    )
-    append_env_var("ABXPKG_DRY_RUN", options.dry_run, prefix="\n")
-    append_env_var("ABXPKG_DEBUG", options.debug)
-    append_env_var("ABXPKG_NO_CACHE", options.no_cache)
-    append_env_var("ABXPKG_INSTALL_TIMEOUT", install_timeout)
-    append_env_var("ABXPKG_VERSION_TIMEOUT", version_timeout)
-    append_env_var("ABXPKG_POSTINSTALL_SCRIPTS", options.postinstall_scripts)
-    append_env_var("ABXPKG_MIN_RELEASE_AGE", options.min_release_age)
-    append_env_var("ABXPKG_BINPROVIDERS", ",".join(options.provider_names))
-    append_env_var("ABXPKG_LIB_DIR", options.lib_dir)
-    yield summary_line
-    for provider in build_providers(
-        options.provider_names,
-        dry_run=False,
-        install_root=options.install_root,
-        bin_dir=options.bin_dir,
-        euid=options.euid,
-        install_timeout=options.install_timeout,
-        version_timeout=options.version_timeout,
-    ):
-        try:
-            provider.setup_PATH(no_cache=options.no_cache)
-        except Exception:
-            pass
-        emoji = (
-            type(provider).__private_attributes__["_log_emoji"].default
-            or BinProvider.__private_attributes__["_log_emoji"].default
-        )
-        installer_binary = None
-        try:
-            installer_binary = provider.INSTALLER_BINARY(no_cache=options.no_cache)
-        except Exception:
-            installer_binary = None
-
-        status = "✅" if provider.is_valid else "❌"
-        yield ""
-        heading = Text()
-        heading.append(f"{emoji} ", style="bold")
-        heading.append(
-            f"{provider.__class__.__name__} ({provider.name})",
-            style="bold bright_white",
-        )
-        heading.append(f" {status}", style="green" if status == "✅" else "red")
-        yield heading
-
-        installer_line = Text("   ")
-        installer_line.append("INSTALLER_BINARY=", style="bold cyan")
-        if installer_binary and installer_binary.loaded_abspath:
-            resolved_by = (
-                installer_binary.loaded_binprovider.name
-                if installer_binary.loaded_binprovider is not None
-                else provider.name
-            )
-            installer_line.append(
-                " ".join(
-                    (
-                        str(installer_binary.loaded_version or "unknown"),
-                        summarize_value(installer_binary.loaded_abspath, 10_000),
-                        f"({installer_binary.name})",
-                        resolved_by,
-                        f"euid={provider.EUID}",
-                    ),
-                ),
-            )
-        else:
-            installer_line.append(f"None euid={provider.EUID}")
-        yield installer_line
-
-        path_line = Text("   ")
-        path_line.append("PATH=", style="bold cyan")
-        path_line.append(
-            summarize_value(
-                str(provider.PATH).replace(DEFAULT_ENV_PATH, "$PATH"),
-                10_000,
-            ),
-        )
-        yield path_line
-
-        provider_env = provider.ENV
-        env_line = Text("   ")
-        env_line.append("ENV=", style="bold cyan")
-        env_line.append(
-            "{"
-            + ", ".join(
-                f"{key}: {summarize_value(str(value).replace(DEFAULT_ENV_PATH, '$PATH'), 10_000) if isinstance(value, str) else summarize_value(value, 10_000)}"
-                for key, value in provider_env.items()
-                if value is not None
-            )
-            + "}",
-        )
-        yield env_line
-        install_root_line = Text("   ")
-        install_root_line.append("install_root=", style="bold cyan")
-        install_root_line.append(summarize_value(provider.install_root, 10_000))
-        yield install_root_line
-        bin_dir_line = Text("   ")
-        bin_dir_line.append("bin_dir=", style="bold cyan")
-        bin_dir_line.append(summarize_value(provider.bin_dir, 10_000))
-        yield bin_dir_line
-
-        upstream_binary_lines = [
-            format_loaded_binary_line(
-                binary.loaded_version,
-                binary.loaded_abspath,
-                (
-                    binary.loaded_binprovider.name
-                    if binary.loaded_binprovider is not None
-                    else provider.name
-                ),
-                binary.name,
-            )
-            for binary in provider.depends_on_binaries()
-            if binary.loaded_abspath is not None and binary.loaded_version is not None
-        ]
-        installed_binary_lines = [
-            format_loaded_binary_line(
-                binary.loaded_version,
-                binary.loaded_abspath,
-                (
-                    binary.loaded_binprovider.name
-                    if binary.loaded_binprovider is not None
-                    else provider.name
-                ),
-                binary.name,
-            )
-            for binary in provider.installed_binaries()
-            if binary.loaded_abspath is not None and binary.loaded_version is not None
-        ]
-
-        if upstream_binary_lines:
-            upstream_line = Text("   ")
-            upstream_line.append("depends_on_binaries=", style="bold cyan")
-            yield upstream_line
-            for line in upstream_binary_lines:
-                yield highlighter(Text("      " + line))
-
-        if installed_binary_lines:
-            installed_line = Text("   ")
-            installed_line.append("installed_binaries=", style="bold cyan")
-            yield installed_line
-            for line in installed_binary_lines:
-                yield highlighter(Text("      " + line))
-
-
-def shared_options(command):
-    # Options apply innermost-first; the --help listing order is the
-    # reverse of the decoration order, so --lib / --binproviders /
-    # --dry-run stay last here to preserve the pre-existing --help layout.
-    # Every non-trivial option gets a ``callback=`` that runs its raw
-    # string through a parser so the command receives a typed value
-    # (bool / int / float / Path / dict) instead of a string.
-    for decorator in (
-        click.option(
-            "--version-timeout",
-            metavar="SECONDS",
-            default=None,
-            callback=_click_parse(_parse_cli_int),
-            help="Seconds to wait for version/metadata probes. 'None' restores default.",
-        ),
-        click.option(
-            "--install-timeout",
-            metavar="SECONDS",
-            default=None,
-            callback=_click_parse(_parse_cli_int),
-            help="Seconds to wait for install/update/uninstall subprocesses. 'None' restores default.",
-        ),
-        click.option(
-            "--euid",
-            metavar="UID",
-            default=None,
-            callback=_click_parse(_parse_cli_int),
-            help="Pin the UID used when providers shell out. 'None' auto-detects.",
-        ),
-        click.option(
-            "--bin-dir",
-            metavar="PATH",
-            default=None,
-            callback=_click_parse(_parse_cli_path),
-            help="Override the per-provider bin directory. Set 'None' to install globally.",
-        ),
-        click.option(
-            "--install-root",
-            metavar="PATH",
-            default=None,
-            callback=_click_parse(_parse_cli_path),
-            help="Override the per-provider install directory. Set 'None' to install globally.",
-        ),
-        click.option(
-            "--overrides",
-            metavar="JSON",
-            default=None,
-            callback=_click_parse(_parse_overrides),
-            help='JSON-encoded Binary.overrides dict, e.g. \'{"pip":{"install_args":["pkg"]}}\'. \'None\' restores defaults.',
-        ),
-        click.option(
-            "--min-release-age",
-            metavar="DAYS",
-            default=None,
-            callback=_click_parse(_parse_cli_float),
-            help="Minimum days since publication. Providers that can't enforce it warn and ignore. 'None' restores defaults.",
-        ),
-        click.option(
-            "--postinstall-scripts",
-            metavar="BOOL",
-            default=None,
-            callback=_click_parse(_parse_cli_bool),
-            help="Allow post-install scripts ('True'/'False'/'1'/'0'/'None' or bare `--postinstall-scripts` for implicit True). Providers that can't disable them warn and ignore.",
-        ),
-        click.option(
-            "--min-version",
-            metavar="SEMVER",
-            default=None,
-            callback=_click_parse(_parse_min_version),
-            help="Minimum acceptable version floor for the binary. 'None' means any version is acceptable.",
-        ),
-        click.option(
-            "--dry-run",
-            metavar="BOOL",
-            default=None,
-            callback=_click_parse(_parse_cli_bool),
-            help="Show installer commands without executing them ('True'/'False'/'None' or bare `--dry-run` for implicit True).",
-        ),
-        click.option(
-            "--debug",
-            metavar="BOOL",
-            default=None,
-            callback=_click_parse(_parse_cli_bool),
-            help="Emit DEBUG logs to stderr ('True'/'False'/'None' or bare `--debug` for implicit True). Defaults to ABXPKG_DEBUG or False.",
-        ),
-        click.option(
-            "--no-cache",
-            metavar="BOOL",
-            default=None,
-            callback=_click_parse(_parse_cli_bool),
-            help="Bypass cached/current-state checks and force install/update probes ('True'/'False'/'None' or bare `--no-cache` for implicit True). Defaults to ABXPKG_NO_CACHE or False.",
-        ),
-        click.option(
-            "--binproviders",
-            metavar="LIST",
-            default=None,
-            help="Comma-separated provider order. Defaults to ABXPKG_BINPROVIDERS or all providers.",
-        ),
-        click.option(
-            "--global",
-            "global_mode",
-            default=None,
-            flag_value=True,
-            help="Thin alias for --lib=None. Bare --global = True.",
-        ),
-        click.option(
-            "--lib",
-            "lib_dir",
-            metavar="PATH",
-            default=None,
-            help="Base library directory. Defaults to ABXPKG_LIB_DIR or $XDG_CONFIG_HOME/abx/lib.",
-        ),
-    ):
-        command = decorator(command)
-    return command
-
-
-def binary_override_options(command):
-    for decorator in (
-        click.option(
-            "--packages",
-            "packages_override",
-            metavar="JSON_OR_STR",
-            default=None,
-            callback=_click_parse(_parse_handler_override),
-            help="Default packages override applied to all selected providers unless --overrides specifies a provider-specific value.",
-        ),
-        click.option(
-            "--install-args",
-            "install_args_override",
-            metavar="JSON_OR_STR",
-            default=None,
-            callback=_click_parse(_parse_handler_override),
-            help="Default install_args override applied to all selected providers unless --overrides specifies a provider-specific value.",
-        ),
-        click.option(
-            "--version",
-            "version_override",
-            metavar="JSON_OR_STR",
-            default=None,
-            callback=_click_parse(_parse_handler_override),
-            help="Default version override applied to all selected providers unless --overrides specifies a provider-specific value.",
-        ),
-        click.option(
-            "--abspath",
-            "abspath_override",
-            metavar="JSON_OR_STR",
-            default=None,
-            callback=_click_parse(_parse_handler_override),
-            help="Default abspath override applied to all selected providers unless --overrides specifies a provider-specific value.",
-        ),
-    ):
-        command = decorator(command)
-    return command
-
-
-# Single canonical list of kwargs carried by every CLI callback that
-# uses @shared_options. Defined once so command callbacks don't have to
-# enumerate all of them, and so ``get_command_options`` has a single
-# source of truth for what gets forwarded to ``build_cli_options``.
-_SHARED_OPTION_NAMES: tuple[str, ...] = (
-    "lib_dir",
-    "global_mode",
-    "binproviders",
-    "dry_run",
-    "debug",
-    "no_cache",
-    "min_version",
-    "abspath_override",
-    "version_override",
-    "install_args_override",
-    "packages_override",
-    "postinstall_scripts",
-    "min_release_age",
-    "overrides",
-    "install_root",
-    "bin_dir",
-    "euid",
-    "install_timeout",
-    "version_timeout",
-)
-
-
-def get_command_options(
-    ctx: click.Context,
-    **shared_kwargs: Any,
-) -> CliOptions:
-    return build_cli_options(ctx, **shared_kwargs)
-
-
-def run_binary_command(
-    binary_name: str,
-    *,
-    action: str,
-    options: CliOptions,
-) -> None:
-    binary = build_binary(binary_name, options, dry_run=options.dry_run)
-    method = getattr(binary, action)
-    configure_cli_logging(debug=options.debug)
-
-    try:
-        if action == "load":
-            result = method(no_cache=options.no_cache)
-        else:
-            result = method(dry_run=options.dry_run, no_cache=options.no_cache)
-    except ABXPkgError as err:
-        raise click.ClickException(format_error(err)) from err
-
-    if options.dry_run and action != "load":
-        return
-
-    if action == "uninstall":
-        _echo(binary_name)
-        return
-
-    provider = result.loaded_binprovider
-    provider_name = provider.name if provider is not None else "unknown"
-    _echo(
-        format_loaded_binary_line(
-            result.loaded_version,
-            result.loaded_abspath,
-            provider_name,
-            result.name,
-        ),
-    )
-
-
-def clear_lib_dir(lib_dir: Path) -> None:
-    if lib_dir.is_symlink() or lib_dir.is_file():
-        lib_dir.unlink(missing_ok=True)
-        return
-    if lib_dir.exists():
-        logger.info("$ %s", format_command(["rm", "-rf", str(lib_dir)]))
-    shutil.rmtree(lib_dir, ignore_errors=True)
-
-
-@click.group(
-    context_settings={"help_option_names": ["-h", "--help"]},
-    invoke_without_command=True,
-)
-@click.pass_context
-@shared_options
-@click.option(
-    "--install",
-    "install_before_run",
-    is_flag=True,
-    default=False,
-    help="Only used by `run`: load the binary first, and install it if missing.",
-)
-@click.option(
-    "--update",
-    "update_before_run",
-    is_flag=True,
-    default=False,
-    help="Only used by `run`: ensure the binary is available, then update it before executing it.",
-)
-@click.option(
-    "--version",
-    "show_version",
-    is_flag=True,
-    default=False,
-    help="Show the abxpkg version and available installer binaries.",
-)
-def cli(
-    ctx: click.Context,
-    install_before_run: bool,
-    update_before_run: bool,
-    show_version: bool,
-    **shared_kwargs: Any,
-) -> None:
-    """Manage binaries via abxpkg binproviders."""
-
-    ctx.ensure_object(dict)
-    options = build_cli_options(None, **shared_kwargs)
-    ctx.obj["group_options"] = options
-    ctx.obj["install_before_run"] = install_before_run
-    ctx.obj["update_before_run"] = update_before_run
-
-    if show_version:
-        for line in version_report(options):
-            _echo(line)
-        ctx.exit()
-
-    if ctx.invoked_subcommand is None:
-        click.echo(ctx.get_help())
-
-
-@cli.command("version")
-@click.argument("binary_name", required=False)
-@click.pass_context
-@shared_options
-def version_command(
-    ctx: click.Context,
-    binary_name: str | None,
-    **shared_kwargs: Any,
-) -> None:
-    """Show the package version report, or load a named binary."""
-
-    options = get_command_options(ctx, **shared_kwargs)
-    if binary_name is not None:
-        options = replace(options, dry_run=False)
-        run_binary_command(binary_name, action="load", options=options)
-        return
-    for line in version_report(options):
-        _echo(line)
-
-
-@cli.command("list")
-@click.argument("names", nargs=-1)
-@click.pass_context
-@shared_options
-def list_command(
-    ctx: click.Context,
-    names: tuple[str, ...],
-    **shared_kwargs: Any,
-) -> None:
-    """List binaries installed under the configured library directory."""
-
-    options = get_command_options(ctx, **shared_kwargs)
-    lines = list_cached_binaries(options, names)
-    if lines:
-        _echo("\n".join(lines))
-
-
-@cli.command("install")
-@click.argument("binary_name")
-@click.pass_context
-@binary_override_options
-@shared_options
-def install_command(
-    ctx: click.Context,
-    binary_name: str,
-    **shared_kwargs: Any,
-) -> None:
-    """Install a binary via the selected providers in order."""
-
-    options = get_command_options(ctx, **shared_kwargs)
-    run_binary_command(binary_name, action="install", options=options)
-
-
-@cli.command("add", hidden=True)
-@click.argument("binary_name")
-@click.pass_context
-@shared_options
-def add_command(
-    ctx: click.Context,
-    binary_name: str,
-    **shared_kwargs: Any,
-) -> None:
-    options = get_command_options(ctx, **shared_kwargs)
-    run_binary_command(binary_name, action="install", options=options)
-
-
-@cli.command("help", hidden=True)
-@click.pass_context
-def help_command(ctx: click.Context) -> None:
-    parent = ctx.parent
-    assert parent is not None
-    _echo(parent.get_help())
-
-
-@cli.command("clear")
-@click.pass_context
-@shared_options
-def clear_command(ctx: click.Context, **shared_kwargs: Any) -> None:
-    """Delete the configured library directory immediately."""
-
-    options = get_command_options(ctx, **shared_kwargs)
-    clear_lib_dir(options.lib_dir)
-
-
-@cli.command("update")
-@click.argument("binary_name")
-@click.pass_context
-@binary_override_options
-@shared_options
-def update_command(
-    ctx: click.Context,
-    binary_name: str,
-    **shared_kwargs: Any,
-) -> None:
-    """Update a binary via the selected providers in order."""
-
-    options = get_command_options(ctx, **shared_kwargs)
-    run_binary_command(binary_name, action="update", options=options)
-
-
-@cli.command("upgrade", hidden=True)
-@click.argument("binary_name")
-@click.pass_context
-@binary_override_options
-@shared_options
-def upgrade_command(
-    ctx: click.Context,
-    binary_name: str,
-    **shared_kwargs: Any,
-) -> None:
-    options = get_command_options(ctx, **shared_kwargs)
-    run_binary_command(binary_name, action="update", options=options)
-
-
-@cli.command("uninstall")
-@click.argument("binary_name")
-@click.pass_context
-@binary_override_options
-@shared_options
-def uninstall_command(
-    ctx: click.Context,
-    binary_name: str,
-    **shared_kwargs: Any,
-) -> None:
-    """Uninstall a binary via the selected providers in order."""
-
-    options = get_command_options(ctx, **shared_kwargs)
-    run_binary_command(binary_name, action="uninstall", options=options)
-
-
-@cli.command("remove", hidden=True)
-@click.argument("binary_name")
-@click.pass_context
-@shared_options
-def remove_command(
-    ctx: click.Context,
-    binary_name: str,
-    **shared_kwargs: Any,
-) -> None:
-    options = get_command_options(ctx, **shared_kwargs)
-    run_binary_command(binary_name, action="uninstall", options=options)
-
-
-@cli.command("load")
-@click.argument("binary_name")
-@click.pass_context
-@binary_override_options
-@shared_options
-def load_command(
-    ctx: click.Context,
-    binary_name: str,
-    **shared_kwargs: Any,
-) -> None:
-    """Load an already-installed binary via the selected providers in order."""
-
-    options = get_command_options(ctx, **shared_kwargs)
-    # Load never installs, so force dry_run off regardless of what the
-    # user passed; the other option fields are preserved so min_version
-    # etc. still apply.
-    options = replace(options, dry_run=False)
-    run_binary_command(binary_name, action="load", options=options)
-
-
-@cli.command(
-    "run",
-    context_settings={
-        "ignore_unknown_options": True,
-        "allow_extra_args": True,
-        "allow_interspersed_args": False,
-        "help_option_names": [],
-    },
-)
-@binary_override_options
-@shared_options
-@click.option(
-    "--install",
-    "command_install_before_run",
-    is_flag=True,
-    default=False,
-    help="Load the binary first, and install it if missing.",
-)
-@click.option(
-    "--update",
-    "command_update_before_run",
-    is_flag=True,
-    default=False,
-    help="Ensure the binary is available, then update it before executing it.",
-)
-@click.option(
-    "--script",
-    "script_mode",
-    is_flag=True,
-    default=False,
-    help="Parse inline /// script metadata from the script file and resolve dependencies before running.",
-)
-@click.argument("binary_name")
-@click.argument("binary_args", nargs=-1, type=click.UNPROCESSED)
-@click.pass_context
-def run_command(
-    ctx: click.Context,
-    **shared_kwargs: Any,
-) -> None:
-    """Run an installed binary, passing all remaining arguments through to it.
-
-    The full shared option surface is accepted on ``run`` itself before the
-    binary name. Everything after the binary name is forwarded verbatim to
-    the underlying binary's argv.
-    """
-
-    command_install_before_run = bool(shared_kwargs.pop("command_install_before_run"))
-    command_update_before_run = bool(shared_kwargs.pop("command_update_before_run"))
-    script_mode = bool(shared_kwargs.pop("script_mode"))
-    binary_name = cast(str, shared_kwargs.pop("binary_name"))
-    binary_args = cast(tuple[str, ...], shared_kwargs.pop("binary_args"))
-
-    run_options = get_command_options(ctx, **shared_kwargs)
-    install_before_run = bool(ctx.obj.get("install_before_run", False)) or bool(
-        command_install_before_run,
-    )
-    update_before_run = bool(ctx.obj.get("update_before_run", False)) or bool(
-        command_update_before_run,
-    )
-
-    configure_cli_logging(debug=run_options.debug)
-
-    runtime_binproviders: list[BinProvider] = []
-    binary_options = run_options
-
-    # --script: the OS appends the script path as binary_args[0] via the
-    # shebang.  Parse its /// metadata and resolve deps before normal run.
-    if script_mode:
-        if not binary_args:
-            _echo("abxpkg: --script requires a script path", err=True)
-            ctx.exit(1)
-            return
-
-        script_path = Path(binary_args[0])
-        if not script_path.is_file():
-            _echo(f"abxpkg: script not found: {script_path}", err=True)
-            ctx.exit(1)
-            return
-
-        meta = parse_script_metadata(script_path)
-        if meta is None:
-            _echo(
-                f"abxpkg: no /// script metadata found in {script_path}",
-                err=True,
-            )
-            ctx.exit(1)
-            return
-
-        # Apply [tool.abxpkg] as env vars before resolving deps.
-        tool_section = meta.get("tool")
-        tool_config = (
-            tool_section.get("abxpkg", {}) if isinstance(tool_section, dict) else {}
-        )
-        for key, value in tool_config.items():
-            os.environ.setdefault(key, str(value))
-
-        # Resolve all declared dependencies and collect their runtime ENV for
-        # the final script execution. Provider resolution remains hermetic:
-        # only the subprocess env gets the merged dependency PATH / ENV.
-        explicit_provider_selection = shared_kwargs.get(
-            "binproviders",
-        ) is not None or os.environ.get("ABXPKG_BINPROVIDERS") not in (None, "")
-        for dep in meta.get("dependencies", []):
-            if isinstance(dep, str):
-                dep_name = dep
-                dep_options = run_options
-            elif isinstance(dep, dict):
-                if "name" not in dep:
-                    continue
-                dep_name = dep["name"]
-                dep_options = run_options
-                if "binproviders" in dep:
-                    dep_options = replace(
-                        dep_options,
-                        provider_names=dep["binproviders"],
-                    )
-                if "min_version" in dep:
-                    dep_options = replace(dep_options, min_version=dep["min_version"])
-            else:
-                continue
-
-            if dep_name == binary_name:
-                if not isinstance(dep, dict):
-                    continue
-                if (
-                    not explicit_provider_selection
-                    and "binproviders" in dep
-                    and binary_options.provider_names == run_options.provider_names
-                ):
-                    binary_options = replace(
-                        binary_options,
-                        provider_names=dep["binproviders"],
-                    )
-                replacement_kwargs: dict[str, Any] = {}
-                for field_name in (
-                    "min_version",
-                    "postinstall_scripts",
-                    "min_release_age",
-                    "euid",
-                    "install_timeout",
-                    "version_timeout",
-                ):
-                    if (
-                        field_name in dep
-                        and getattr(binary_options, field_name) is None
-                    ):
-                        replacement_kwargs[field_name] = dep[field_name]
-                for field_name in ("install_root", "bin_dir"):
-                    if (
-                        field_name in dep
-                        and getattr(binary_options, field_name) is None
-                        and dep[field_name] is not None
-                    ):
-                        replacement_kwargs[field_name] = (
-                            Path(
-                                dep[field_name],
-                            )
-                            .expanduser()
-                            .resolve()
-                        )
-                if "overrides" in dep and dep["overrides"] is not None:
-                    merged_overrides = json.loads(
-                        json.dumps(dep["overrides"]),
-                    )
-                    if binary_options.overrides:
-                        stack: list[tuple[dict[str, Any], dict[str, Any]]] = [
-                            (merged_overrides, binary_options.overrides),
-                        ]
-                        while stack:
-                            base_dict, override_dict = stack.pop()
-                            for key, value in override_dict.items():
-                                existing = base_dict.get(key)
-                                if isinstance(existing, dict) and isinstance(
-                                    value,
-                                    dict,
-                                ):
-                                    stack.append((existing, value))
-                                else:
-                                    base_dict[key] = value
-                    replacement_kwargs["overrides"] = merged_overrides
-                dep_handler_overrides = {
-                    key: dep[key]
-                    for key in ("abspath", "version", "install_args", "packages")
-                    if key in dep and dep[key] is not None
-                }
-                if dep_handler_overrides:
-                    replacement_kwargs["handler_overrides"] = {
-                        **dep_handler_overrides,
-                        **(binary_options.handler_overrides or {}),
-                    }
-                if replacement_kwargs:
-                    binary_options = replace(binary_options, **replacement_kwargs)
-                continue
-
-            try:
-                dep_binary = build_binary(
-                    dep_name,
-                    dep_options,
-                    dry_run=run_options.dry_run,
-                )
-                dep_binary = dep_binary.install(
-                    dry_run=run_options.dry_run,
-                    no_cache=run_options.no_cache,
-                )
-                if dep_binary.loaded_binprovider:
-                    runtime_binproviders.append(dep_binary.loaded_binprovider)
-            except ABXPkgError as err:
-                _echo(
-                    f"abxpkg: failed to resolve dependency {dep_name}: "
-                    f"{format_error(err)}",
-                    err=True,
-                )
-                ctx.exit(1)
-                return
-
-        # --script implies --install
-        install_before_run = True
-
-    binary = build_binary(
-        binary_name,
-        binary_options,
-        dry_run=run_options.dry_run,
-    )
-    if not script_mode:
-        runtime_binproviders.extend(binary.binproviders)
-    update_provider_names = [
-        provider_name
-        for provider_name in run_options.provider_names
-        if provider_name != "env"
+    target_record, target_projection, exec_abspath, target_validation_env = target
+    if not os.access(exec_abspath, os.X_OK):
+        return None
+
+    from .config import build_exec_env, resolve_env_projection
+
+    final_env = dict(env)
+    for record, _projection, env_key in resolved_dependencies:
+        if env_key:
+            abspath = record.get("abspath")
+            if not isinstance(abspath, str):
+                return None
+            final_env[env_key] = abspath
+    if target_env_key:
+        target_abspath = target_record.get("abspath")
+        if not isinstance(target_abspath, str):
+            return None
+        final_env[target_env_key] = target_abspath
+    dependency_layers = [
+        layer
+        for _record, projection, _env_key in resolved_dependencies
+        for layer in cast(list[dict[str, object]], projection.get("provider_layers"))
     ]
+    target_provider_layers = cast(
+        list[dict[str, object]],
+        target_projection.get("provider_layers"),
+    )
+    target_provider_layer = target_provider_layers[0]
+    dependency_layers = [
+        layer
+        for layer in dependency_layers
+        if not (
+            layer.get("provider_name") == target_provider_layer.get("provider_name")
+            and (
+                target_provider_layer.get("install_root") is None
+                and target_provider_layer.get("bin_dir") is None
+                or (
+                    layer.get("install_root")
+                    == target_provider_layer.get("install_root")
+                    and layer.get("bin_dir") == target_provider_layer.get("bin_dir")
+                )
+            )
+        )
+    ]
+    target_layers = cast(
+        list[dict[str, object]],
+        target_projection.get("target_layers"),
+    )
+    user_env = {
+        key: target_validation_env[key]
+        for key in ("HOME", "LOGNAME", "USER")
+        if key in target_validation_env
+    }
+    lib_dir_value = env.get("ABXPKG_LIB_DIR")
+    final_env = build_exec_env(
+        dependency_layers,
+        base_env=final_env,
+        lib_dir=lib_dir_value,
+    )
+    final_env = build_exec_env(
+        target_layers,
+        base_env=final_env,
+        lib_dir=lib_dir_value,
+    )
+    final_env.update(user_env)
+    final_env["PWD"] = cwd
+    exec_abspath = resolve_env_projection(exec_abspath)
+    return exec_abspath, [exec_abspath, *script_args], final_env
 
+
+def _validated_cached_plan(
+    raw_plan: object,
+    run_context: str,
+    *,
+    base_env: Mapping[str, str] | None = None,
+    cwd: str | None = None,
+) -> tuple[str, dict[str, str]] | None:
+    from .config import _validated_cached_plan as validate
+
+    validated = validate(raw_plan, run_context, base_env=base_env, cwd=cwd)
+    if validated is None or validated[0] is None:
+        return None
+    return validated[0], validated[1]
+
+
+def _cached_plan_target(
+    raw_plan: object,
+    run_context: str,
+    binary_args: list[str],
+    *,
+    env: Mapping[str, str] | None = None,
+    cwd: str | None = None,
+) -> tuple[str, list[str], dict[str, str]] | None:
+    from .config import resolve_env_projection
+
+    validated = _validated_cached_plan(raw_plan, run_context, base_env=env, cwd=cwd)
+    if validated is None:
+        return None
+    exec_abspath, final_env = validated
+    # Old plans can still be valid while naming a foreign env/bin alias. Repair
+    # only execution, preserving stable metadata and all cache validation rules.
+    exec_abspath = resolve_env_projection(exec_abspath)
+    return exec_abspath, [exec_abspath, *binary_args], final_env
+
+
+def _exec_target(target: tuple[str, list[str], dict[str, str]]) -> int:
+    exec_abspath, exec_argv, final_env = target
     try:
-        if update_before_run:
-            loaded_for_update = None
-            try:
-                loaded_for_update = binary.load(no_cache=run_options.no_cache)
-            except ABXPkgError:
-                loaded_for_update = None
-            if loaded_for_update is not None and update_provider_names:
-                binary = loaded_for_update.update(
-                    binproviders=update_provider_names,
-                    dry_run=run_options.dry_run,
-                    no_cache=run_options.no_cache,
-                )
-            else:
-                binary = binary.update(
-                    binproviders=update_provider_names or None,
-                    dry_run=run_options.dry_run,
-                    no_cache=run_options.no_cache,
-                )
-                if not binary.is_valid:
-                    binary = binary.install(
-                        dry_run=run_options.dry_run,
-                        no_cache=run_options.no_cache,
-                    )
-        elif install_before_run:
-            binary = binary.install(
-                dry_run=run_options.dry_run,
-                no_cache=run_options.no_cache,
+        os.execvpe(exec_abspath, exec_argv, final_env)
+    except OSError as err:
+        print(f"abxpkg: failed to exec {exec_abspath}: {err}", file=sys.stderr)
+        return 1
+    return 1
+
+
+def _exec_cached_plan(
+    raw_plan: object,
+    run_context: str,
+    binary_args: list[str],
+) -> int | None:
+    target = _cached_plan_target(raw_plan, run_context, binary_args)
+    return None if target is None else _exec_target(target)
+
+
+def _format_cached_load(record: dict[str, object]) -> str | None:
+    version = record.get("loaded_version")
+    abspath = record.get("abspath")
+    provider_name = record.get("resolved_provider_name")
+    bin_name = record.get("bin_name")
+    if (
+        not isinstance(version, str)
+        or not isinstance(abspath, str)
+        or not os.path.isabs(abspath)
+        or not isinstance(provider_name, str)
+        or not isinstance(bin_name, str)
+    ):
+        return None
+
+    rendered_abspath = f'"{abspath}"' if " " in abspath else abspath
+    line = f"{version.ljust(12)} {rendered_abspath} ({provider_name}) {bin_name}"
+    cwd = os.getcwd()
+    if cwd != "/":
+        line = line.replace(cwd + os.sep, "." + os.sep).replace(cwd, ".")
+    home = os.path.expanduser("~")
+    if home and home != "/":
+        line = line.replace(home + os.sep, "~" + os.sep).replace(home, "~")
+    return line
+
+
+def _load_cached(argv: list[str]) -> int | None:
+    parsed = _parse_warm_argv(argv)
+    if parsed is None:
+        return None
+    command, raw_lib_dir, raw_names, binary_name, binary_args = parsed
+    if (
+        command not in {"load", "install", "add"}
+        or binary_args
+        or os.path.isabs(binary_name)
+    ):
+        return None
+
+    lib_dir = _resolve_lib_dir(raw_lib_dir)
+    if raw_names is None:
+        raw_names = os.environ.get("ABXPKG_BINPROVIDERS")
+    if raw_names is None:
+        import abxpkg as package
+
+        provider_names = list(package.DEFAULT_PROVIDER_NAMES)
+    else:
+        provider_names = [name.strip() for name in raw_names.split(",") if name.strip()]
+    if not provider_names or any(
+        re.fullmatch(r"[a-z][a-z0-9_-]*", name) is None for name in provider_names
+    ):
+        return None
+
+    # Binary.install already returns load() for a plain fallback chain.
+    # Reuse load's validated execution plan before importing every provider.
+    # A single-provider install has additional provider-owned requirements;
+    # it must still enter install(), even when that provider can load a binary.
+    if command != "load" and len(set(provider_names)) < 2:
+        return None
+
+    os.environ["ABXPKG_LIB_DIR"] = str(lib_dir)
+    if raw_names is not None:
+        os.environ["ABXPKG_BINPROVIDERS"] = ",".join(provider_names)
+    else:
+        os.environ.pop("ABXPKG_BINPROVIDERS", None)
+    run_context = warm_run_context(
+        ScriptOptions(lib_dir=lib_dir, provider_names=provider_names),
+        binary_name,
+    )
+    if run_context is None:
+        return None
+
+    for provider_name in provider_names:
+        matches: list[str] = []
+        for record in _cached_records(lib_dir, [provider_name], binary_name):
+            raw_plan = record.get("exec_plan")
+            if command != "load" and (
+                not isinstance(raw_plan, dict) or raw_plan.get("install") is not True
+            ):
+                continue
+            if _validated_cached_plan(raw_plan, run_context) is None:
+                continue
+            line = _format_cached_load(record)
+            if line is None:
+                continue
+            matches.append(line)
+        if len(matches) > 1:
+            return None
+        if matches:
+            print(matches[0])
+            return 0
+    return None
+
+
+def _cached_script_target(
+    script_parsed: tuple[dict[str, str], str, str, list[str]],
+    env: MutableMapping[str, str],
+    cwd: str,
+) -> tuple[str, list[str], dict[str, str]] | None:
+    """Resolve a warm `run --script` request to its exec target, or None.
+
+    `env` is the environment the wrapper process would run with and is mutated
+    exactly as the wrapper mutates its own os.environ, so the returned exec env
+    and any cold fallback observe identical inputs.
+    """
+    raw_options, binary_name, script_path, script_args = script_parsed
+    if not os.path.isfile(script_path):
+        return None
+    try:
+        meta = parse_script_metadata(script_path)
+    except RuntimeError:
+        return None
+    if meta is None:
+        return None
+    raw_lib_dir = raw_options.get("--lib")
+    lib_dir = _resolve_lib_dir(raw_lib_dir, env)
+    raw_names = raw_options.get("--binproviders")
+    if raw_names is None:
+        raw_names = env.get("ABXPKG_BINPROVIDERS")
+    if raw_names is None:
+        import abxpkg as package
+
+        provider_names = list(package.DEFAULT_PROVIDER_NAMES)
+    else:
+        provider_names = [name.strip() for name in raw_names.split(",") if name.strip()]
+    if not provider_names or any(
+        re.fullmatch(r"[a-z][a-z0-9_-]*", name) is None for name in provider_names
+    ):
+        return None
+    env["ABXPKG_LIB_DIR"] = str(lib_dir)
+    if raw_names is not None:
+        env["ABXPKG_BINPROVIDERS"] = ",".join(provider_names)
+    else:
+        env.pop("ABXPKG_BINPROVIDERS", None)
+
+    tool_section = meta.get("tool")
+    tool_config = (
+        tool_section.get("abxpkg", {}) if isinstance(tool_section, dict) else {}
+    )
+    for key, value in tool_config.items():
+        if key != "runtime_binproviders":
+            env.setdefault(str(key), str(value))
+    cache_context = _script_cache_context(
+        raw_options,
+        binary_name,
+        script_path,
+        meta,
+        ScriptOptions(lib_dir=lib_dir, provider_names=provider_names),
+        explicit_provider_selection=raw_names is not None,
+        env=env,
+    )
+    if cache_context is None:
+        return None
+    import hashlib
+    import abxpkg as package
+
+    run_context = cache_context
+    plan_key = hashlib.sha256(run_context.encode()).hexdigest()
+    for record in _cached_records(
+        lib_dir,
+        list(package.ALL_PROVIDER_NAMES),
+        binary_name,
+        base_env=env,
+    ):
+        raw_plans = record.get("script_exec_plans")
+        if not isinstance(raw_plans, dict):
+            continue
+        target = _cached_plan_target(
+            raw_plans.get(plan_key),
+            run_context,
+            script_args,
+            env=env,
+            cwd=cwd,
+        )
+        if target is not None:
+            return target
+    if tool_config.get("runtime_binproviders"):
+        return None
+    dependencies = [
+        *meta.get("dependencies", []),
+        *_deps_from_config_specs(
+            (raw_options.get("--deps-from", ""),),
+            base_path=os.path.dirname(os.path.realpath(script_path)),
+            lib_dir=lib_dir,
+            env=env,
+        ),
+    ]
+    return _cached_script_requests_target(
+        lib_dir=lib_dir,
+        provider_names=provider_names,
+        binary_name=binary_name,
+        dependencies=dependencies,
+        explicit_provider_selection=raw_names is not None,
+        script_args=script_args,
+        env=env,
+        cwd=cwd,
+    )
+
+
+def _run_cached(argv: list[str]) -> int | None:
+    if any(
+        _env_flag_is_true(name)
+        for name in ("ABXPKG_DRY_RUN", "DRY_RUN", "ABXPKG_DEBUG", "ABXPKG_NO_CACHE")
+    ):
+        return None
+
+    loaded_returncode = _load_cached(argv)
+    if loaded_returncode is not None:
+        return loaded_returncode
+
+    script_parsed = _parse_script_argv(argv)
+    if script_parsed is not None:
+        # The wrapper's own environment is the hook's environment: resolve
+        # against it in place so a cold fallback sees the same mutations.
+        target = _cached_script_target(script_parsed, os.environ, os.getcwd())
+        return None if target is None else _exec_target(target)
+
+    parsed = _parse_warm_argv(argv)
+    if parsed is None:
+        return None
+    command, raw_lib_dir, raw_provider_names, binary_name, binary_args = parsed
+    if command not in {"run", "exec", "env"}:
+        return None
+    if command == "env" and any(
+        value is not None and _none_or_stripped(value) is None
+        for value in (raw_lib_dir, os.environ.get("ABXPKG_LIB_DIR"))
+    ):
+        return None
+    lib_dir = _resolve_lib_dir(raw_lib_dir)
+
+    raw_names = raw_provider_names
+    if raw_names is None:
+        raw_names = os.environ.get("ABXPKG_BINPROVIDERS")
+    if raw_names is None:
+        import abxpkg as package
+
+        provider_names = list(package.DEFAULT_PROVIDER_NAMES)
+    else:
+        provider_names = [name.strip() for name in raw_names.split(",") if name.strip()]
+    if not provider_names or any(
+        re.fullmatch(r"[a-z][a-z0-9_-]*", name) is None for name in provider_names
+    ):
+        return None
+    os.environ["ABXPKG_LIB_DIR"] = str(lib_dir)
+    if raw_names is not None:
+        os.environ["ABXPKG_BINPROVIDERS"] = ",".join(provider_names)
+    else:
+        os.environ.pop("ABXPKG_BINPROVIDERS", None)
+
+    context = warm_run_context(
+        ScriptOptions(lib_dir=lib_dir, provider_names=provider_names),
+        None if command == "env" else binary_name,
+    )
+    if context is None:
+        return None
+
+    if command == "env":
+        from .config import _load_trusted_derived_cache, _validated_cached_plan
+
+        cache = _load_trusted_derived_cache(
+            os.path.join(lib_dir, "cache", "derived.env"),
+        )
+        record = cache.get("env")
+        if not isinstance(record, dict):
+            return None
+        validated = _validated_cached_plan(
+            record.get("exec_plan"),
+            context,
+            require_executable=False,
+        )
+        if validated is None or validated[0] is not None:
+            return None
+        final_env = validated[1]
+        if "--json" in binary_args:
+            print(
+                json.dumps(
+                    render_env_delta_values(dict(os.environ), final_env),
+                    indent=2,
+                ),
             )
         else:
-            binary = binary.load(no_cache=run_options.no_cache)
-    except ABXPkgError as err:
-        _echo(format_error(err), err=True)
-        ctx.exit(1)
-        return
+            lines = render_env_assignment_lines(dict(os.environ), final_env)
+            if lines:
+                print("\n".join(lines))
+        return 0
 
-    if run_options.dry_run:
-        # Provider exec honors dry_run and returns a no-op CompletedProcess;
-        # keep the behavior consistent here so nothing is actually run.
-        ctx.exit(0)
-        return
-
-    if not binary.is_valid:
-        _echo(
-            f"abxpkg: {binary_name}: binary could not be loaded",
-            err=True,
+    for record in _cached_records(lib_dir, provider_names, binary_name):
+        result = _exec_cached_plan(
+            record.get("exec_plan"),
+            context,
+            binary_args,
         )
-        ctx.exit(1)
-        return
-
-    # binary.is_valid guarantees both fields are set; narrow for pyright.
-    assert binary.loaded_binprovider is not None
-    assert binary.loaded_abspath is not None
-    exec_kwargs: dict[str, Any] = {"capture_output": False}
-    if runtime_binproviders:
-        exec_kwargs["env"] = BinProvider.build_exec_env(
-            providers=[
-                provider
-                for provider in runtime_binproviders
-                if provider.name != binary.loaded_binprovider.name
-                or provider.install_root != binary.loaded_binprovider.install_root
-                or provider.bin_dir != binary.loaded_binprovider.bin_dir
-            ],
-            base_env=os.environ.copy(),
-        )
-    proc = binary.loaded_binprovider.exec(
-        bin_name=binary.loaded_abspath,
-        cmd=list(binary_args),
-        **exec_kwargs,
-    )
-    ctx.exit(proc.returncode)
+        if result is not None:
+            return result
+    return None
 
 
-# Bool flags that should auto-set to True when passed bare (e.g. `--dry-run`
-# with no ``=VALUE``). Pre-processing in main() / abx_main() rewrites bare
-# occurrences to ``--flag=True`` so a single click string option can handle
-# both the bare and the value form. Callers pass ``--dry-run=False`` or
-# ``--dry-run=None`` to override the auto-True semantics.
-_BARE_TRUE_BOOL_FLAGS = frozenset(
-    {"--dry-run", "--debug", "--postinstall-scripts", "--no-cache"},
-)
+_SHEBANG_SHELL_SYNTAX = frozenset("\"'\\$#")
 
 
-def _expand_bare_bool_flags(argv: list[str]) -> list[str]:
-    """Translate bare bool flags (``--dry-run``) into their value form
-    (``--dry-run=True``) so a single click string option can handle both.
+def resolve_script_exec(
+    script_path: str,
+    script_args: list[str],
+    *,
+    env: Mapping[str, str],
+    cwd: str,
+) -> tuple[str, list[str], dict[str, str]] | None:
+    """Return the argv/env a warm `#!/usr/bin/env -S abxpkg run --script` would exec.
 
-    Crucially, the rewrite stops at the ``run`` subcommand: every token
-    after ``run`` is a child binary arg that must be forwarded verbatim
-    (a bare ``rsync --dry-run /src /dst`` must stay ``--dry-run``, not
-    ``--dry-run=True``, because many tools reject the value form).
+    Runners that already imported abxpkg (abx-dl spawns ~60 hooks per snapshot)
+    can launch the resolved interpreter directly instead of paying for a fresh
+    Python interpreter, imports and cache reads in a wrapper process per hook.
+    This calls the same resolver the wrapper uses, against the hook's own env.
+    It returns None whenever the wrapper could observe something different
+    from this process (another abxpkg install, process-global inputs such as
+    HOME or a relative path, locale coercion) or the cache is cold; the caller
+    must then execute the script normally so the wrapper owns that case.
     """
+    if not os.path.isabs(script_path) or os.getuid() != os.geteuid():
+        return None
+    try:
+        with open(script_path, "rb") as script_file:
+            first_line = script_file.readline(4096)
+    except OSError:
+        return None
+    if not first_line.startswith(b"#!") or not first_line.endswith(b"\n"):
+        return None
+    tokens = first_line[2:].decode("utf-8", errors="replace").split()
+    # Only the plain form, where whitespace splitting is exactly what both the
+    # kernel and `env -S` do: no quoting, escapes, ${VAR} or comments.
+    if (
+        len(tokens) < 4
+        or not os.path.isabs(tokens[0])
+        or os.path.basename(tokens[0]) != "env"
+        or tokens[1] != "-S"
+        or tokens[2] != "abxpkg"
+        or any(char in _SHEBANG_SHELL_SYNTAX for token in tokens for char in token)
+    ):
+        return None
 
-    out: list[str] = []
-    past_run = False
-    skip_next = False
-    for tok in argv:
-        if past_run:
-            out.append(tok)
-        elif skip_next:
-            # This token is the value of the preceding option (e.g.
-            # `--lib run`), not the `run` subcommand itself.
-            skip_next = False
-            out.append(tok)
-        elif tok in _ABXPKG_GROUP_OPTS_WITH_VALUES:
-            skip_next = True
-            out.append(tok)
-        elif tok == "run":
-            past_run = True
-            out.append(tok)
-        elif tok in _BARE_TRUE_BOOL_FLAGS:
-            out.append(f"{tok}=True")
-        else:
-            out.append(tok)
-    return out
+    # `env` finds abxpkg on the hook's PATH. Only that launcher running this
+    # very interpreter (same venv, same sys.prefix, same abxpkg code) is
+    # guaranteed to resolve exactly like this process does.
+    path_entries = env.get("PATH", "").split(os.pathsep)
+    if not env.get("PATH") or any(not os.path.isabs(entry) for entry in path_entries):
+        return None
+    launcher = next(
+        (
+            candidate
+            for candidate in (os.path.join(entry, "abxpkg") for entry in path_entries)
+            if os.path.isfile(candidate) and os.access(candidate, os.X_OK)
+        ),
+        None,
+    )
+    interpreter_dir = os.path.dirname(os.path.abspath(sys.executable))
+    if launcher is None or os.path.dirname(launcher) != interpreter_dir:
+        return None
+    try:
+        with open(launcher, "rb") as launcher_file:
+            launcher_line = launcher_file.readline(4096)
+    except OSError:
+        return None
+    launcher_interpreter = launcher_line[2:].decode("utf-8", errors="replace").strip()
+    if (
+        not launcher_line.startswith(b"#!")
+        or os.path.dirname(
+            launcher_interpreter,
+        )
+        != interpreter_dir
+    ):
+        return None
+
+    # Values the wrapper derives from its own process state rather than `env`:
+    # the default lib dir and `~` expansion (which read HOME/XDG), and
+    # PEP 538 locale coercion, which exports LC_CTYPE into the wrapper's env.
+    if any(env.get(key) != os.environ.get(key) for key in ("HOME", "XDG_CONFIG_HOME")):
+        return None
+    if env.get("PYTHONCOERCECLOCALE") != "0" and not env.get("LC_ALL"):
+        effective_locale = env.get("LC_CTYPE") or env.get("LANG") or "C"
+        if effective_locale in {"C", "POSIX"}:
+            return None
+
+    script_parsed = _parse_script_argv([*tokens[3:], script_path, *script_args])
+    if script_parsed is None:
+        return None
+    raw_lib_dir = script_parsed[0].get("--lib") or env.get("ABXPKG_LIB_DIR")
+    if (
+        raw_lib_dir
+        and _none_or_stripped(raw_lib_dir) is not None
+        and not os.path.isabs(os.path.expanduser(raw_lib_dir))
+    ):
+        return None
+
+    exec_env = dict(env)
+    # Importing abxpkg in the wrapper sets this default (see abxpkg/__init__.py)
+    # before resolution, so hooks have always inherited it.
+    exec_env.setdefault("PYDANTIC_DISABLE_PLUGINS", "1")
+    if any(
+        _env_flag_is_true(name, exec_env)
+        for name in ("ABXPKG_DRY_RUN", "DRY_RUN", "ABXPKG_DEBUG", "ABXPKG_NO_CACHE")
+    ):
+        return None
+    # The wrapper reports PWD from getcwd(), which is the physical path.
+    return _cached_script_target(script_parsed, exec_env, os.path.realpath(cwd))
+
+
+def _render_env_delta_value(
+    before: str | None,
+    after: str,
+) -> str | None:
+    if before == after:
+        return None
+    if before:
+        if after.endswith(before):
+            prefix = after[: -len(before)]
+            if prefix:
+                return prefix
+        if after.startswith(before):
+            suffix = after[len(before) :]
+            if suffix:
+                # A path suffix already starts with its separator. Adding a
+                # second colon creates an empty entry when applying the delta,
+                # which can unintentionally add the current directory to PATH.
+                return suffix if suffix.startswith(":") else f":{suffix}"
+    return after
+
+
+def render_env_delta_values(
+    base_env: dict[str, str],
+    final_env: dict[str, str],
+) -> dict[str, str]:
+    changed_values: dict[str, str] = {}
+    for key, value in final_env.items():
+        rendered = _render_env_delta_value(base_env.get(key), value)
+        if rendered is not None:
+            changed_values[key] = rendered
+
+    ordered_keys = [
+        *(["VIRTUAL_ENV"] if "VIRTUAL_ENV" in changed_values else []),
+        *(["PATH"] if "PATH" in changed_values else []),
+        *sorted(key for key in changed_values if key not in {"VIRTUAL_ENV", "PATH"}),
+    ]
+    return {key: changed_values[key] for key in ordered_keys}
+
+
+def render_env_assignment_lines(
+    base_env: dict[str, str],
+    final_env: dict[str, str],
+    *,
+    prefix: str = "",
+) -> list[str]:
+    def render_assignment_value(value: str) -> str:
+        if value and re.fullmatch(r"[A-Za-z0-9_./,:@%+=-]+", value):
+            return value
+        escaped = (
+            value.replace("\\", "\\\\")
+            .replace('"', '\\"')
+            .replace("$", "\\$")
+            .replace("`", "\\`")
+            .replace("\n", "\\n")
+            .replace("\r", "\\r")
+            .replace("\t", "\\t")
+        )
+        return f'"{escaped}"'
+
+    changed_values = render_env_delta_values(base_env, final_env)
+    return [
+        f"{prefix}{key}={render_assignment_value(changed_values[key])}"
+        for key in changed_values
+    ]
 
 
 def main() -> None:
-    cli(_expand_bare_bool_flags(sys.argv[1:]))
+    cached_returncode = _run_cached(sys.argv[1:])
+    if cached_returncode is not None:
+        raise SystemExit(cached_returncode)
 
+    from .click_cli import main as click_main
 
-# ---------------------------------------------------------------------------
-# `abx` — thin alias for `abxpkg --install run ...`
-# ---------------------------------------------------------------------------
-
-# Group-level options that consume a following value (e.g. `--lib PATH`,
-# `--binproviders LIST`). Derived at import time by introspecting the
-# click group's own option definitions — no hardcoding — so any option
-# added later via @shared_options automatically joins this set. Used by
-# _split_abx_argv to know when to pull an extra token into the
-# "pre-package-name" prefix; options written as `--name=value` never hit
-# this code path (they're handled by the `"=" in tok` branch).
-# Bare-bool-flags are click string options under the hood, but they're
-# used as bare flags (``--dry-run`` = True). Exclude them so the splitter
-# doesn't try to consume the next token as a value.
-_ABXPKG_GROUP_OPTS_WITH_VALUES = frozenset(
-    opt
-    for param in cli.params
-    if isinstance(param, click.Option) and not param.is_flag
-    for opt in param.opts
-    if opt.startswith("--") and opt not in _BARE_TRUE_BOOL_FLAGS
-) | frozenset({"--abspath", "--install-args", "--packages"})
-
-_ABX_USAGE = (
-    "Usage: abx [OPTIONS] BINARY_NAME [BINARY_ARGS]...\n"
-    "\n"
-    "Install (if needed) and run a package-installed binary.\n"
-    "Equivalent to `abxpkg run --install [OPTIONS] BINARY_NAME [BINARY_ARGS]`.\n"
-    "\n"
-    "Options (forwarded to abxpkg): --lib, --binproviders, --dry-run,\n"
-    "--debug, "
-    "--no-cache, "
-    "--update, --version, --help, --abspath, --install-args, --packages.\n"
-)
-
-
-def _split_abx_argv(argv: list[str]) -> tuple[list[str], list[str]]:
-    """Split ``argv`` around the first positional (binary name) token.
-
-    Everything up to (and not including) the first non-option token is
-    treated as `abxpkg` group options and returned as ``pre``. The binary
-    name and all following tokens are returned verbatim as ``rest``.
-
-    Options that take a separate value (`--lib PATH`, `--binproviders LIST`)
-    are handled so the value token is kept with its option instead of being
-    mistaken for the binary name.
-    """
-    pre: list[str] = []
-    i = 0
-    while i < len(argv):
-        tok = argv[i]
-        if tok == "--":
-            # POSIX option terminator: everything after `--` is the binary
-            # name and its arguments, never abxpkg options. Consume the
-            # `--` so we don't end up injecting `--install run` *after* a
-            # stray `--` that would otherwise force click to treat every
-            # following token as a positional group argument.
-            return pre, argv[i + 1 :]
-        if tok.startswith("--") and "=" in tok:
-            pre.append(tok)
-            i += 1
-            continue
-        if tok in _ABXPKG_GROUP_OPTS_WITH_VALUES:
-            pre.append(tok)
-            if i + 1 < len(argv):
-                pre.append(argv[i + 1])
-                i += 2
-            else:
-                i += 1
-            continue
-        if tok.startswith("-") and tok != "-":
-            pre.append(tok)
-            i += 1
-            continue
-        # First non-option token: this is the binary name.
-        return pre, argv[i:]
-    return pre, []
+    click_main()
 
 
 def abx_main() -> None:
-    """Console-script entrypoint for the thin ``abx`` alias.
+    from .click_cli import abx_main as click_abx_main
 
-    Rewrites ``abx [OPTS] BINARY [ARGS]`` into
-    ``abxpkg run --install [OPTS] BINARY [ARGS]`` and hands it off to the
-    existing click group. Keeps us from redefining any of the rich-click
-    surface area — every option is still documented and parsed exactly
-    once, by ``abxpkg`` itself.
-    """
-    argv = list(sys.argv[1:])
-    pre, rest = _split_abx_argv(argv)
-    # Expand bare bool flags only in the pre-binary-name slice; rest is
-    # the child binary's argv and must be forwarded verbatim.
-    pre = _expand_bare_bool_flags(pre)
-    pre = ["--update" if tok == "--upgrade" else tok for tok in pre]
+    click_abx_main()
 
-    if not rest:
-        # No binary name given. Forward info-only flags so `abx --version`
-        # and `abx --help` still do something useful; otherwise print our
-        # own usage to stderr and exit 2 like click would.
-        if "--version" in pre:
-            _echo(get_package_version())
-            return
-        if any(flag in pre for flag in ("--help", "-h")):
-            cli(pre)
-            return
-        _echo(_ABX_USAGE, err=True)
-        sys.exit(2)
 
-    # --update already implies "install if missing", so adding --install alongside
-    # it is a no-op; always injecting --install keeps this wrapper stateless.
-    cli(["run", "--install", *pre, *rest])
+def __getattr__(name: str) -> Any:
+    if name.startswith("__"):
+        raise AttributeError(name)
+    if name in {
+        "ALL_PROVIDER_NAMES",
+        "DEFAULT_PROVIDER_NAMES",
+        "PROVIDER_CLASS_BY_NAME",
+    }:
+        import abxpkg as package
+
+        value = getattr(package, name)
+        globals()[name] = value
+        return value
+    from . import click_cli
+
+    for override_name in (
+        "build_binary",
+        "build_providers",
+        "run_binary_command",
+    ):
+        if override_name in globals():
+            setattr(click_cli, override_name, globals()[override_name])
+    value = getattr(click_cli, name)
+    return value
 
 
 __all__ = [
-    "CliOptions",
     "abx_main",
-    "build_binary",
-    "build_providers",
-    "cli",
-    "get_package_version",
-    "is_interactive_tty",
     "main",
-    "parse_provider_names",
     "parse_script_metadata",
-    "resolve_debug",
-    "resolve_dry_run",
-    "resolve_no_cache",
-    "resolve_lib_dir",
-    "version_report",
+    "resolve_script_exec",
 ]

@@ -1,7 +1,8 @@
 __package__ = "abxpkg"
 
-from typing import Any
+from typing import Any, TYPE_CHECKING
 from typing import Self
+from pathlib import Path
 
 from pydantic import (
     Field,
@@ -15,6 +16,7 @@ from pydantic import (
 )
 
 from .semver import SemVer
+from .config import resolve_env_projection
 from .shallowbinary import ShallowBinary
 from .binprovider import BinProvider, EnvProvider, BinaryOverrides
 from .logging import (
@@ -37,6 +39,9 @@ from .base_types import (
     BinProviderName,
     PATHStr,
 )
+
+if TYPE_CHECKING:
+    from concurrent.futures import Future
 
 DEFAULT_PROVIDER = EnvProvider()
 logger = get_logger(__name__)
@@ -62,6 +67,7 @@ class Binary(ShallowBinary):
     overrides: BinaryOverrides = Field(default_factory=dict)
 
     min_version: SemVer | None = None
+    max_version: SemVer | None = None
 
     postinstall_scripts: bool | None = Field(
         default=None,
@@ -83,11 +89,30 @@ class Binary(ShallowBinary):
     # is_script
     # is_valid: see below
 
+    @model_validator(mode="before")
+    @classmethod
+    def preserve_explicit_path(cls, data: Any) -> Any:
+        # BinName reduces paths to basenames. Capture the requested launcher
+        # first, without resolving symlinks (venvs and package wrappers rely
+        # on their launch path). Never mutate a caller's provider defaults.
+        if not isinstance(data, dict):
+            return data
+        name = data.get("name")
+        if not isinstance(name, str) or not name.startswith(("/", "./", "../", "~/")):
+            return data
+        path = Path(name).expanduser().absolute()
+        overrides = dict(data.get("overrides") or {})
+        for provider in data.get("binproviders", [DEFAULT_PROVIDER]) or ():
+            if not isinstance(provider, BinProvider):
+                return data
+            overrides[provider.name] = {
+                **overrides.get(provider.name, {}),
+                **provider.explicit_abspath_overrides(path)[provider.name],
+            }
+        return {**data, "name": path.name, "overrides": overrides}
+
     @model_validator(mode="after")
     def validate_model(self) -> Self:
-        # assert self.name, 'Binary.name must not be empty'
-        # self.description = self.description or self.name
-
         assert self.binproviders, f"No providers were given for package {self.name}"
 
         # pull in any overrides from the binproviders
@@ -99,23 +124,6 @@ class Binary(ShallowBinary):
                     **self.overrides.get(binprovider.name, {}),
                 }
 
-        explicit_fields = self.model_fields_set
-        if "postinstall_scripts" not in explicit_fields:
-            provider_values = [
-                provider.postinstall_scripts for provider in self.binproviders
-            ]
-            if len(provider_values) == len(self.binproviders) and all(
-                value == provider_values[0] for value in provider_values
-            ):
-                self.postinstall_scripts = provider_values[0]
-        if "min_release_age" not in explicit_fields:
-            provider_values = [
-                provider.min_release_age for provider in self.binproviders
-            ]
-            if len(provider_values) == len(self.binproviders) and all(
-                value == provider_values[0] for value in provider_values
-            ):
-                self.min_release_age = provider_values[0]
         return self
 
     @field_validator("loaded_abspath", mode="before")
@@ -126,11 +134,9 @@ class Binary(ShallowBinary):
     def parse_version(cls, value: Any) -> SemVer | None:
         return SemVer(value) if value else None
 
-    @field_validator("min_version", mode="before")
-    def parse_min_version(cls, value: Any) -> SemVer | None:
-        # Preserve the semantic difference between "no version floor" and an
-        # actual minimum version. `None` means any discovered version is
-        # acceptable; non-empty values get normalized into SemVer.
+    @field_validator("min_version", "max_version", mode="before")
+    def parse_version_bound(cls, value: Any) -> SemVer | None:
+        # None leaves this version bound unconstrained.
         return SemVer(value) if value else None
 
     @field_serializer("overrides", when_used="json")
@@ -174,7 +180,6 @@ class Binary(ShallowBinary):
         )
         for binprovider in self.binproviders:
             if not binprovider.PATH:
-                # print('skipping provider', binprovider.name, binprovider.PATH)
                 continue
             for abspath in bin_abspaths(self.name, PATH=binprovider.PATH):
                 existing = all_bin_abspaths.get(binprovider.name, [])
@@ -218,10 +223,11 @@ class Binary(ShallowBinary):
             return False
         if self.min_version and self.loaded_version < self.min_version:
             return False
+        if self.max_version and self.loaded_version > self.max_version:
+            return False
         return True
 
     @log_method_call()
-    # @validate_call
     def get_binprovider(
         self,
         binprovider_name: BinProviderName,
@@ -232,10 +238,18 @@ class Binary(ShallowBinary):
                 overrides_for_binprovider = {
                     self.name: self.overrides.get(binprovider_name, {}),
                 }
-                return binprovider.get_provider_with_overrides(
+                provider = binprovider.get_provider_with_overrides(
                     overrides=overrides_for_binprovider,
                     **extra_overrides,
                 )
+                if isinstance(provider, EnvProvider) and provider.name == "env":
+                    # Only env searches PATH for compatible releases. Bash
+                    # inherits EnvProvider but probes a single managed path,
+                    # whose cached version must be shared across requests.
+                    provider._min_version = self.min_version
+                    provider._max_version = self.max_version
+                provider.set_projection_providers(self.binproviders)
+                return provider
 
         raise KeyError(
             f"{binprovider_name} is not a supported BinProvider for Binary(name={self.name})",
@@ -258,19 +272,7 @@ class Binary(ShallowBinary):
             if binproviders and binprovider.name not in binproviders:
                 continue
             selected_providers.append(binprovider)
-
-        cached_providers: list[BinProvider] = []
-        uncached_providers: list[BinProvider] = []
-        for binprovider in selected_providers:
-            try:
-                if binprovider.has_cached_binary(self.name):
-                    cached_providers.append(binprovider)
-                else:
-                    uncached_providers.append(binprovider)
-            except Exception:
-                uncached_providers.append(binprovider)
-
-        return [*cached_providers, *uncached_providers]
+        return selected_providers
 
     def _validated_loaded_copy(
         self,
@@ -282,10 +284,10 @@ class Binary(ShallowBinary):
         mtime: int | None,
         euid: int | None,
     ) -> Self:
-        """Return a loaded copy and enforce the Binary-level min_version gate.
+        """Return a loaded copy and enforce the Binary-level version bounds.
 
         Providers can legitimately resolve a binary that still fails this
-        Binary's declared version floor. Keeping the final validation here makes
+        Binary's declared version bounds. Keeping the final validation here makes
         install/load/update all share one consistent check.
         """
         result = self.model_copy(
@@ -301,11 +303,35 @@ class Binary(ShallowBinary):
         )
         if not result.is_valid:
             raise ValueError(
-                f"{provider.name} resolved {self.name} with version {result.loaded_version} which does not satisfy min_version {self.min_version}",
+                f"{provider.name} resolved {self.name} with version {result.loaded_version} which does not satisfy min_version {self.min_version} and max_version {self.max_version}",
             )
+        if abspath is not None:
+            source_path = Path(resolve_env_projection(abspath))
+            for candidate in self.binproviders:
+                owner = self.get_binprovider(candidate.name)
+                if owner.env_projection_target(source_path) is None:
+                    continue
+                if owner.name == provider.name and owner.get_install_args(
+                    self.name,
+                    quiet=True,
+                ) == provider.get_install_args(self.name, quiet=True):
+                    continue
+                # Env may expose a managed entrypoint, but only its owner can
+                # validate the current request's installation requirements.
+                owned = owner.load(self.name)
+                if (
+                    owned is None
+                    or owned.loaded_abspath is None
+                    or Path(resolve_env_projection(owned.loaded_abspath)) != source_path
+                ):
+                    raise ValueError(
+                        f"{owner.name} does not accept {source_path} for {self.name}",
+                    )
         return result
 
-    @validate_call
+    # Build each call schema only when used, as BinProvider already does.
+    # Loading/installing a binary must not compile update/uninstall validators.
+    @validate_call(config=ConfigDict(defer_build=True))
     @log_method_call(include_result=True)
     def install(
         self,
@@ -332,7 +358,6 @@ class Binary(ShallowBinary):
             )
             return self
 
-        # logger.info("Installing %s binary", self.name)
         inner_exc: Exception | None = None
         errors = {}
         binary_postinstall_scripts = (
@@ -343,10 +368,28 @@ class Binary(ShallowBinary):
         binary_min_release_age = (
             self.min_release_age if min_release_age is None else min_release_age
         )
-        for binprovider in self.binproviders:
-            if binproviders and (binprovider.name not in binproviders):
-                continue
-
+        selected_providers = self._binprovider_order(binproviders)
+        # A fallback chain can reuse an existing binary, but an explicit
+        # install must still resolve the selected provider's install cache key
+        # and honor its package and security controls, not just find a CLI.
+        if (
+            len(selected_providers) > 1
+            and not no_cache
+            and not dry_run
+            and not (
+                dry_run is None
+                and any(provider.dry_run for provider in selected_providers)
+            )
+            and not self.overrides
+            and not extra_overrides
+            and binary_postinstall_scripts is None
+            and binary_min_release_age is None
+        ):
+            try:
+                return self._load(binproviders=binproviders, parallel=True)
+            except BinaryLoadError:
+                pass
+        for binprovider in selected_providers:
             provider = binprovider
             try:
                 provider = self.get_binprovider(
@@ -354,34 +397,39 @@ class Binary(ShallowBinary):
                     dry_run=dry_run,
                     **extra_overrides,
                 )
-                resolved_postinstall_scripts = (
-                    provider.postinstall_scripts
-                    if binary_postinstall_scripts is None
-                    else binary_postinstall_scripts
-                )
-                resolved_min_release_age = (
-                    provider.min_release_age
-                    if binary_min_release_age is None
-                    else binary_min_release_age
-                )
-                installed_bin = provider.install(
-                    self.name,
-                    no_cache=no_cache,
-                    dry_run=dry_run,
-                    postinstall_scripts=resolved_postinstall_scripts,
-                    min_release_age=resolved_min_release_age,
-                    min_version=self.min_version,
-                )
+                with provider._install_context(selected_providers):
+                    installed_bin = provider.install(
+                        self.name,
+                        no_cache=no_cache,
+                        dry_run=dry_run,
+                        # Only pass Binary/caller-level controls as overrides. Provider
+                        # defaults must remain provider-owned so cached installs can
+                        # return before probing package-manager feature support.
+                        postinstall_scripts=binary_postinstall_scripts,
+                        min_release_age=binary_min_release_age,
+                        min_version=self.min_version,
+                        max_version=self.max_version,
+                    )
                 if installed_bin is not None and installed_bin.loaded_abspath:
-                    # print('INSTALLED', self.name, installed_bin)
-                    return self._validated_loaded_copy(
-                        provider,
+                    installed = self._validated_loaded_copy(
+                        installed_bin.loaded_binprovider or provider,
                         abspath=installed_bin.loaded_abspath,
                         version=installed_bin.loaded_version,
                         sha256=installed_bin.loaded_sha256,
                         mtime=installed_bin.loaded_mtime,
                         euid=installed_bin.loaded_euid,
                     )
+                    if (
+                        not provider.dry_run
+                        and selected_providers
+                        and provider.name != selected_providers[0].name
+                    ):
+                        return self.load(
+                            binproviders=binproviders,
+                            no_cache=no_cache,
+                            **extra_overrides,
+                        )
+                    return installed
             except Exception as err:
                 inner_exc = err
                 errors[binprovider.name] = format_exception_with_output(err)
@@ -392,12 +440,26 @@ class Binary(ShallowBinary):
         )
         raise BinaryInstallError(self.name, provider_names, errors) from inner_exc
 
-    @validate_call
+    @validate_call(config=ConfigDict(defer_build=True))
     @log_method_call(include_result=True)
     def load(
         self,
         binproviders: list[BinProviderName] | None = None,
         no_cache=False,
+        **extra_overrides,
+    ) -> Self:
+        return self._load(
+            binproviders=binproviders,
+            no_cache=no_cache,
+            **extra_overrides,
+        )
+
+    def _load(
+        self,
+        binproviders: list[BinProviderName] | None = None,
+        no_cache: bool = False,
+        *,
+        parallel: bool = False,
         **extra_overrides,
     ) -> Self:
         assert self.name, f"No binary name was provided! {self}"
@@ -415,24 +477,62 @@ class Binary(ShallowBinary):
             )
             return self
 
-        # logger.info("Loading %s binary", self.name)
         inner_exc: Exception | None = None
         errors = {}
-        for binprovider in self.binproviders:
-            if binproviders and binprovider.name not in binproviders:
-                continue
+        selected_providers = self._binprovider_order(binproviders)
 
+        def load_provider(
+            binprovider: BinProvider,
+        ) -> tuple[BinProvider, ShallowBinary | None]:
+            provider = self.get_binprovider(
+                binprovider_name=binprovider.name,
+                **extra_overrides,
+            )
+            if parallel and (
+                getattr(provider.set_projection_providers, "__func__", None)
+                is not BinProvider.set_projection_providers
+            ):
+                # Projection discovery can initialize another provider's PATH.
+                # Keep that context private too, so workers never mutate the
+                # original models while another worker is copying them.
+                provider.set_projection_providers(
+                    [item.model_copy(deep=True) for item in self.binproviders],
+                )
+            return provider, provider.load(self.name, no_cache=no_cache)
+
+        futures: list[Future[tuple[BinProvider, ShallowBinary | None]]] = []
+        for index, binprovider in enumerate(selected_providers):
             provider = binprovider
             try:
-                provider = self.get_binprovider(
-                    binprovider_name=binprovider.name,
-                    **extra_overrides,
+                if parallel and index == 1 and len(selected_providers) > 2:
+                    import os
+                    from concurrent.futures import ThreadPoolExecutor
+                    from contextvars import copy_context
+
+                    # A hit in the first provider should not start any fallback
+                    # work. Otherwise overlap subprocess/disk discovery, retaining
+                    # each provider's own load/cache path and isolated model copy.
+                    # Mixed sudo identities still need a Python preexec callback,
+                    # which is unsafe after forking from worker threads.
+                    if os.getuid() == os.geteuid():
+                        with ThreadPoolExecutor(
+                            max_workers=min(8, len(selected_providers) - 1),
+                        ) as pool:
+                            futures = [
+                                pool.submit(copy_context().run, load_provider, item)
+                                for item in selected_providers[1:]
+                            ]
+                        # Join before selection: Env discovery may publish a
+                        # projection, and no check may race a subsequent install
+                        # or validation. Completion order never changes priority.
+                provider, installed_bin = (
+                    futures[index - 1].result()
+                    if futures
+                    else load_provider(binprovider)
                 )
-                installed_bin = provider.load(self.name, no_cache=no_cache)
                 if installed_bin is not None and installed_bin.loaded_abspath:
-                    # print('LOADED', binprovider, self.name, installed_bin)
                     return self._validated_loaded_copy(
-                        provider,
+                        installed_bin.loaded_binprovider or provider,
                         abspath=installed_bin.loaded_abspath,
                         version=installed_bin.loaded_version,
                         sha256=installed_bin.loaded_sha256,
@@ -451,7 +551,7 @@ class Binary(ShallowBinary):
         )
         raise BinaryLoadError(self.name, provider_names, errors) from inner_exc
 
-    @validate_call
+    @validate_call(config=ConfigDict(defer_build=True))
     @log_method_call(include_result=True)
     def update(
         self,
@@ -471,7 +571,6 @@ class Binary(ShallowBinary):
             )
             return self
 
-        # logger.info("Updating %s binary", self.name)
         inner_exc: Exception | None = None
         errors = {}
         binary_postinstall_scripts = (
@@ -482,7 +581,8 @@ class Binary(ShallowBinary):
         binary_min_release_age = (
             self.min_release_age if min_release_age is None else min_release_age
         )
-        for binprovider in self._binprovider_order(binproviders):
+        selected_providers = self._binprovider_order(binproviders)
+        for binprovider in selected_providers:
             provider = binprovider
             try:
                 provider = self.get_binprovider(
@@ -490,27 +590,19 @@ class Binary(ShallowBinary):
                     dry_run=dry_run,
                     **extra_overrides,
                 )
-                resolved_postinstall_scripts = (
-                    provider.postinstall_scripts
-                    if binary_postinstall_scripts is None
-                    else binary_postinstall_scripts
-                )
-                resolved_min_release_age = (
-                    provider.min_release_age
-                    if binary_min_release_age is None
-                    else binary_min_release_age
-                )
-                updated_bin = provider.update(
-                    self.name,
-                    no_cache=no_cache,
-                    dry_run=dry_run,
-                    postinstall_scripts=resolved_postinstall_scripts,
-                    min_release_age=resolved_min_release_age,
-                    min_version=self.min_version,
-                )
+                with provider._install_context(selected_providers):
+                    updated_bin = provider.update(
+                        self.name,
+                        no_cache=no_cache,
+                        dry_run=dry_run,
+                        postinstall_scripts=binary_postinstall_scripts,
+                        min_release_age=binary_min_release_age,
+                        min_version=self.min_version,
+                        max_version=self.max_version,
+                    )
                 if updated_bin is not None and updated_bin.loaded_abspath:
                     return self._validated_loaded_copy(
-                        provider,
+                        updated_bin.loaded_binprovider or provider,
                         abspath=updated_bin.loaded_abspath,
                         version=updated_bin.loaded_version,
                         sha256=updated_bin.loaded_sha256,
@@ -527,7 +619,7 @@ class Binary(ShallowBinary):
         )
         raise BinaryUpdateError(self.name, provider_names, errors) from inner_exc
 
-    @validate_call
+    @validate_call(config=ConfigDict(defer_build=True))
     @log_method_call(include_result=True)
     def uninstall(
         self,
@@ -547,7 +639,6 @@ class Binary(ShallowBinary):
             )
             return self
 
-        # logger.info("Uninstalling %s binary", self.name)
         inner_exc: Exception | None = None
         errors = {}
         binary_postinstall_scripts = (
@@ -560,16 +651,14 @@ class Binary(ShallowBinary):
         )
         uninstall_candidates: list[BinProvider] = []
         for binprovider in self._binprovider_order(binproviders):
-            if type(binprovider) is EnvProvider:
-                binprovider.invalidate_cache(self.name)
+            if binprovider.prepare_uninstall(self.name, dry_run=dry_run):
                 continue
             uninstall_candidates.append(binprovider)
         if not uninstall_candidates:
             for binprovider in self.binproviders:
                 if binproviders and binprovider.name not in binproviders:
                     continue
-                if type(binprovider) is EnvProvider:
-                    binprovider.invalidate_cache(self.name)
+                if binprovider.prepare_uninstall(self.name, dry_run=dry_run):
                     continue
                 uninstall_candidates.append(binprovider)
 

@@ -9,17 +9,17 @@ import logging as py_logging
 import subprocess
 import tempfile
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar
 
 from .binary import Binary
-from .base_types import BinProviderName, PATHStr, BinName, InstallArgs
+from .base_types import BinProviderName, PATHStr, BinName, InstallArgs, bin_abspaths
 from .semver import SemVer
 from .shallowbinary import ShallowBinary
 from .binprovider import (
     BinProvider,
     EnvProvider,
     OPERATING_SYSTEM,
-    DEFAULT_PATH,
+    DEFAULT_ENV_PATH,
     remap_kwargs,
 )
 from .logging import (
@@ -69,30 +69,42 @@ def _pick_ansible_python_interpreter(installer_module: str) -> str:
     but some modules (notably ``ansible.builtin.apt``) require a native C
     extension (``apt_pkg``) that ships with the Debian/Ubuntu system Python
     via the ``python3-apt`` package and cannot be ``pip install``ed into an
-    arbitrary venv. When that is the case we fall back to the first system
-    Python on ``PATH`` that can ``import apt_pkg``.
+    arbitrary venv. When that is the case, EnvProvider resolves and projects
+    the installed Python interpreter that can import ``apt_pkg``.
     """
 
     needs_apt_pkg = installer_module in _APT_INSTALLER_MODULES or (
-        installer_module == "ansible.builtin.package" and shutil.which("apt-get")
+        installer_module == "ansible.builtin.package"
+        and EnvProvider().load("apt-get", no_cache=True)
     )
     if not needs_apt_pkg:
         return sys.executable
     if _interpreter_has_module(sys.executable, "apt_pkg"):
         return sys.executable
-    candidates: list[str] = []
-    system_python = shutil.which("python3")
-    if system_python:
-        candidates.append(system_python)
-    for minor in (13, 12, 11, 10):
-        candidate = shutil.which(f"python3.{minor}")
-        if candidate and candidate not in candidates:
-            candidates.append(candidate)
+    candidates: list[Path] = []
+    for python_name in (
+        "python3",
+        "python3.13",
+        "python3.12",
+        "python3.11",
+        "python3.10",
+    ):
+        for candidate in bin_abspaths(python_name, PATH=DEFAULT_ENV_PATH):
+            if candidate not in candidates:
+                candidates.append(candidate)
+
+    env_provider = EnvProvider()
+    env_provider.setup_PATH(no_cache=True)
     for candidate in candidates:
-        if candidate == sys.executable:
+        if candidate == Path(sys.executable):
             continue
-        if _interpreter_has_module(candidate, "apt_pkg"):
-            return candidate
+        if not _interpreter_has_module(str(candidate), "apt_pkg"):
+            continue
+        projected = env_provider._link_loaded_binary(candidate.name, candidate)
+        if _interpreter_has_module(str(projected), "apt_pkg"):
+            return str(projected)
+    # Ansible's apt module installs its own bindings and respawns under the
+    # distro interpreter when neither Python can import them yet.
     return sys.executable
 
 
@@ -124,10 +136,10 @@ def render_ansible_module_extra_yaml(
 
 
 def get_homebrew_search_path() -> str | None:
-    brew_abspath = shutil.which("brew", path=DEFAULT_PATH) or shutil.which("brew")
-    if not brew_abspath:
+    brew = EnvProvider().load("brew", no_cache=True)
+    if not brew or not brew.loaded_abspath:
         return None
-    return str(Path(brew_abspath).parent)
+    return str(Path(brew.loaded_abspath).resolve().parent)
 
 
 def ansible_package_install(
@@ -145,15 +157,6 @@ def ansible_package_install(
     else:
         pkg_names = list(pkg_names)
 
-    if installer_module == "community.general.homebrew":
-        homebrew_path = get_homebrew_search_path()
-        module_extra_kwargs = {
-            **({"path": homebrew_path} if homebrew_path else {}),
-            **(module_extra_kwargs or {}),
-        }
-
-    module_extra_yaml = render_ansible_module_extra_yaml(module_extra_kwargs)
-
     if installer_module == "auto":
         if OPERATING_SYSTEM == "darwin":
             # macOS: Use homebrew
@@ -163,6 +166,15 @@ def ansible_package_install(
             resolved_installer_module = "ansible.builtin.package"
     else:
         resolved_installer_module = installer_module
+
+    if resolved_installer_module == "community.general.homebrew":
+        homebrew_path = get_homebrew_search_path()
+        module_extra_kwargs = {
+            **({"path": homebrew_path} if homebrew_path else {}),
+            **(module_extra_kwargs or {}),
+        }
+
+    module_extra_yaml = render_ansible_module_extra_yaml(module_extra_kwargs)
 
     playbook = playbook_template.format(
         pkg_names=pkg_names,
@@ -203,20 +215,25 @@ def ansible_package_install(
             OPERATING_SYSTEM != "darwin"
             and installer_module != "community.general.homebrew"
         ):
-            sudo_bin = shutil.which("sudo", path=env["PATH"]) or shutil.which("sudo")
+            sudo = EnvProvider().load("sudo", no_cache=True)
+            sudo_bin = (
+                str(sudo.loaded_abspath) if sudo and sudo.loaded_abspath else None
+            )
             if os.geteuid() != 0 and sudo_bin:
                 sudo_proc = subprocess.run(
                     [
                         sudo_bin,
                         "-n",
-                        "--preserve-env=PATH,HOME,LOGNAME,USER,TMPDIR,ANSIBLE_INVENTORY_UNPARSED_WARNING,ANSIBLE_LOCALHOST_WARNING,ANSIBLE_HOME,ANSIBLE_PYTHON_INTERPRETER",
+                        "--preserve-env=PATH,HOME,LOGNAME,USER,TMPDIR,ANSIBLE_INVENTORY_UNPARSED_WARNING,ANSIBLE_LOCALHOST_WARNING,ANSIBLE_HOME,ANSIBLE_PYTHON_INTERPRETER,PYTHONDONTWRITEBYTECODE",
                         "--",
                         *cmd,
                     ],
                     capture_output=True,
                     text=True,
                     cwd=temp_dir,
-                    env=env,
+                    # The controller imports from the caller's environment.
+                    # Root must not leave caches the caller cannot remove.
+                    env={**env, "PYTHONDONTWRITEBYTECODE": "1"},
                     timeout=timeout,
                 )
                 if sudo_proc.returncode == 0:
@@ -289,16 +306,33 @@ class AnsibleProvider(BinProvider):
     name: BinProviderName = "ansible"
     _log_emoji = "📘"
     INSTALLER_BIN: BinName = "ansible"
-    PATH: PATHStr = os.environ.get(
-        "PATH",
-        DEFAULT_PATH,
-    )  # Always ambient system PATH. Ansible has no bin_dir field of its own and never mutates PATH in setup().
+    INSTALLER_BINPROVIDERS: ClassVar[tuple[BinProviderName, ...] | None] = ("env",)
+    PATH: PATHStr = DEFAULT_ENV_PATH  # Always ambient system PATH plus standard package manager bin dirs. Ansible has no bin_dir field of its own and never mutates PATH in setup().
 
-    def INSTALLER_BINARY(self, no_cache: bool = False) -> ShallowBinary:
+    def INSTALLER_BINARY(
+        self,
+        no_cache: bool = False,
+        *,
+        install: bool = False,
+    ) -> ShallowBinary:
         if not no_cache and self._INSTALLER_BINARY and self._INSTALLER_BINARY.is_valid:
             return self._INSTALLER_BINARY
 
-        loaded = self.load(bin_name="ansible-playbook", no_cache=no_cache)
+        # Ansible has no installation root of its own, so self.load() cannot
+        # persist host discovery and re-runs the expensive Python CLI every
+        # time. Env owns host launchers and validates their cached fingerprints.
+        loaded = (
+            EnvProvider(
+                PATH=self.PATH,
+                euid=self.EUID,
+                version_timeout=self.version_timeout,
+            )
+            .get_provider_with_overrides(overrides=self.overrides)
+            .load(
+                bin_name="ansible-playbook",
+                no_cache=no_cache,
+            )
+        )
         if loaded and loaded.loaded_abspath:
             from . import DEFAULT_PROVIDER_NAMES, PROVIDER_CLASS_BY_NAME
 
@@ -311,7 +345,7 @@ class AnsibleProvider(BinProvider):
                 if raw_provider_names
                 else list(DEFAULT_PROVIDER_NAMES)
             )
-            dependency_providers = [
+            dependency_providers: list[BinProvider] = [
                 EnvProvider(install_root=None, bin_dir=None)
                 if provider_name == "env"
                 else PROVIDER_CLASS_BY_NAME[provider_name]()
@@ -344,6 +378,7 @@ class AnsibleProvider(BinProvider):
                         if python_loaded.loaded_binprovider is not None
                         else self.name
                     ),
+                    resolved_provider=python_loaded.loaded_binprovider,
                     cache_kind="dependency",
                 )
             self._INSTALLER_BINARY = loaded
@@ -357,6 +392,43 @@ class AnsibleProvider(BinProvider):
         """Return provider-specific kwargs to splice into the ansible module block."""
         return {}
 
+    def default_docs_url_handler(
+        self,
+        bin_name: BinName,
+        **context,
+    ) -> str | None:
+        package = self._docs_url_package_name(bin_name)
+        if not package:
+            return None
+        # ansible.builtin.package routes to whatever package manager the host
+        # actually has, so the docs URL has to follow. Only emit a URL for
+        # hosts we recognize; anything else returns None so the caller can
+        # fall back to the next provider.
+        if OPERATING_SYSTEM == "darwin":
+            return f"https://formulae.brew.sh/formula/{package}"
+        distro_id, codename = "", ""
+        try:
+            with open("/etc/os-release", encoding="utf-8") as fh:
+                for raw in fh:
+                    line = raw.strip()
+                    if not line or "=" not in line or line.startswith("#"):
+                        continue
+                    key, _, value = line.partition("=")
+                    value = value.strip().strip('"').strip("'")
+                    if key == "ID":
+                        distro_id = value.lower()
+                    elif (
+                        key in ("VERSION_CODENAME", "UBUNTU_CODENAME") and not codename
+                    ):
+                        codename = value.lower()
+        except OSError:
+            return None
+        if distro_id == "ubuntu":
+            return f"https://packages.ubuntu.com/{codename or 'noble'}/{package}"
+        if distro_id == "debian":
+            return f"https://packages.debian.org/{codename or 'stable'}/{package}"
+        return None
+
     @remap_kwargs({"packages": "install_args"})
     def default_install_handler(
         self,
@@ -368,17 +440,15 @@ class AnsibleProvider(BinProvider):
         no_cache: bool = False,
         timeout: int | None = None,
     ) -> str:
+        if self.dry_run:
+            logger.info("DRY RUN (%s): install %s", self.name, bin_name)
+            return f"DRY RUN: would install {install_args or bin_name} via ansible"
         install_args = install_args or self.get_install_args(bin_name)
 
-        if self.dry_run:
-            logger.info(
-                "DRY RUN (%s): ansible-playbook install %s",
-                self.__class__.__name__,
-                " ".join(install_args),
-            )
-            return f"DRY RUN: would install {install_args} via ansible"
-
-        ansible_playbook = self.INSTALLER_BINARY(no_cache=no_cache).loaded_abspath
+        ansible_playbook = self.INSTALLER_BINARY(
+            no_cache=no_cache,
+            install=True,
+        ).loaded_abspath
         assert ansible_playbook
 
         module_extra_kwargs = self.get_ansible_module_extra_kwargs()
@@ -404,17 +474,15 @@ class AnsibleProvider(BinProvider):
         no_cache: bool = False,
         timeout: int | None = None,
     ) -> str:
+        if self.dry_run:
+            logger.info("DRY RUN (%s): update %s", self.name, bin_name)
+            return f"DRY RUN: would update {install_args or bin_name} via ansible"
         install_args = install_args or self.get_install_args(bin_name)
 
-        if self.dry_run:
-            logger.info(
-                "DRY RUN (%s): ansible-playbook update %s",
-                self.__class__.__name__,
-                " ".join(install_args),
-            )
-            return f"DRY RUN: would update {install_args} via ansible"
-
-        ansible_playbook = self.INSTALLER_BINARY(no_cache=no_cache).loaded_abspath
+        ansible_playbook = self.INSTALLER_BINARY(
+            no_cache=no_cache,
+            install=True,
+        ).loaded_abspath
         assert ansible_playbook
 
         module_extra_kwargs = self.get_ansible_module_extra_kwargs()
@@ -450,15 +518,10 @@ class AnsibleProvider(BinProvider):
         no_cache: bool = False,
         timeout: int | None = None,
     ) -> bool:
-        install_args = install_args or self.get_install_args(bin_name)
-
         if self.dry_run:
-            logger.info(
-                "DRY RUN (%s): ansible-playbook uninstall %s",
-                self.__class__.__name__,
-                " ".join(install_args),
-            )
+            logger.info("DRY RUN (%s): uninstall %s", self.name, bin_name)
             return True
+        install_args = install_args or self.get_install_args(bin_name)
 
         ansible_playbook = self.INSTALLER_BINARY(no_cache=no_cache).loaded_abspath
         assert ansible_playbook

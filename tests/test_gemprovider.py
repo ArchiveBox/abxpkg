@@ -2,8 +2,6 @@ import tempfile
 from pathlib import Path
 import logging
 
-import pytest
-
 from abxpkg import Binary, GemProvider, SemVer
 
 
@@ -15,7 +13,7 @@ class TestGemProvider:
             provider = GemProvider(
                 install_root=Path(temp_dir) / "gem-home",
                 postinstall_scripts=True,
-                min_release_age=0,
+                min_release_age=3,
             ).get_provider_with_overrides(
                 overrides={
                     "lolcat": {"install_args": ["lolcat", "--version", "99.9.99"]},
@@ -50,8 +48,8 @@ class TestGemProvider:
             test_machine.assert_shallow_binary_loaded(installed)
             assert installed is not None
             assert installed.loaded_abspath is not None
-            assert provider.install_root == install_root
-            assert provider.bin_dir == install_root / "bin"
+            assert provider.install_root == install_root.resolve()
+            assert provider.bin_dir == (install_root / "bin").resolve()
             assert installed.loaded_abspath.parent == provider.bin_dir
 
     def test_install_root_and_bin_dir_aliases_install_into_the_requested_paths(
@@ -77,8 +75,8 @@ class TestGemProvider:
             test_machine.assert_shallow_binary_loaded(installed)
             assert installed is not None
             assert installed.loaded_abspath is not None
-            assert provider.install_root == install_root
-            assert provider.bin_dir == bin_dir
+            assert provider.install_root == install_root.resolve()
+            assert provider.bin_dir == bin_dir.resolve()
             assert installed.loaded_abspath.parent == provider.bin_dir
 
     def test_explicit_gem_bin_dir_takes_precedence_over_existing_PATH_entries(
@@ -93,7 +91,7 @@ class TestGemProvider:
                 install_root=temp_dir_path / "ambient-gem-home",
                 bin_dir=temp_dir_path / "ambient-gem-home/bin",
                 postinstall_scripts=True,
-                min_release_age=0,
+                min_release_age=3,
             ).get_provider_with_overrides(
                 overrides={
                     "lolcat": {"install_args": ["lolcat", "--version", "99.9.99"]},
@@ -112,7 +110,7 @@ class TestGemProvider:
                 install_root=gem_home,
                 bin_dir=gem_bindir,
                 postinstall_scripts=True,
-                min_release_age=0,
+                min_release_age=3,
             )
 
             installed = provider.install("lolcat", min_version=SemVer("100.0.0"))
@@ -120,8 +118,8 @@ class TestGemProvider:
             test_machine.assert_shallow_binary_loaded(installed)
             assert installed is not None
             assert installed.loaded_abspath is not None
-            assert provider.install_root == gem_home
-            assert provider.bin_dir == gem_bindir
+            assert provider.install_root == gem_home.resolve()
+            assert provider.bin_dir == gem_bindir.resolve()
             assert installed.loaded_abspath.parent == provider.bin_dir
             assert installed.loaded_version is not None
             assert ambient_installed.loaded_version is not None
@@ -135,7 +133,7 @@ class TestGemProvider:
                 install_root=Path(temp_dir) / "gem-home",
                 bin_dir=Path(temp_dir) / "gem-home/bin",
                 postinstall_scripts=True,
-                min_release_age=0,
+                min_release_age=3,
             )
             test_machine.exercise_provider_lifecycle(provider, bin_name="lolcat")
 
@@ -152,7 +150,7 @@ class TestGemProvider:
                 install_root=gem_home,
                 bin_dir=gem_bindir,
                 postinstall_scripts=True,
-                min_release_age=0,
+                min_release_age=3,
             ).get_provider_with_overrides(
                 overrides={
                     "lolcat": {"install_args": ["lolcat", "--version", "99.9.99"]},
@@ -166,10 +164,13 @@ class TestGemProvider:
                 install_root=gem_home,
                 bin_dir=gem_bindir,
                 postinstall_scripts=True,
-                min_release_age=0,
+                min_release_age=3,
             )
-            with pytest.raises(Exception):
-                provider.install("lolcat", min_version=SemVer("100.0.0"))
+            upgraded = provider.install("lolcat", min_version=SemVer("100.0.0"))
+            test_machine.assert_shallow_binary_loaded(
+                upgraded,
+                expected_version=SemVer("100.0.0"),
+            )
 
             updated = provider.update("lolcat")
             test_machine.assert_shallow_binary_loaded(
@@ -236,11 +237,11 @@ class TestGemProvider:
                         install_root=Path(temp_dir) / "gem-home",
                         bin_dir=Path(temp_dir) / "gem-home/bin",
                         postinstall_scripts=True,
-                        min_release_age=0,
+                        min_release_age=3,
                     ),
                 ],
                 postinstall_scripts=True,
-                min_release_age=0,
+                min_release_age=3,
             )
             test_machine.exercise_binary_lifecycle(binary)
 
@@ -252,6 +253,27 @@ class TestGemProvider:
                 install_root=Path(temp_dir) / "gem-home",
                 bin_dir=Path(temp_dir) / "gem-home/bin",
                 postinstall_scripts=True,
-                min_release_age=0,
+                min_release_age=3,
             )
             test_machine.exercise_provider_dry_run(provider, bin_name="cowsay")
+
+    def test_search_finds_real_rubygem_and_install_works(self, test_machine):
+        test_machine.require_tool("gem")
+        with tempfile.TemporaryDirectory() as temp_dir:
+            provider = GemProvider(
+                install_root=Path(temp_dir) / "gem-home",
+                bin_dir=Path(temp_dir) / "gem-home/bin",
+                postinstall_scripts=True,
+                min_release_age=3,
+            )
+            results = provider.search("lolcat")
+            assert results, "gem search lolcat should return rubygems matches"
+            names = [r.name for r in results]
+            assert "lolcat" in names
+            match = next(r for r in results if r.name == "lolcat")
+            assert match.overrides == {"gem": {"install_args": ["lolcat"]}}
+            assert match.loaded_abspath is None
+            assert match.loaded_version is None
+            installed = match.install()
+            test_machine.assert_shallow_binary_loaded(installed)
+            assert installed.name == "lolcat"

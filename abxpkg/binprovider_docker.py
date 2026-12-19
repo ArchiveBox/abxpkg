@@ -5,13 +5,14 @@ import os
 import json
 
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar
 
-from pydantic import Field, model_validator, TypeAdapter
+from pydantic import Field, model_validator
 from typing import Self
 
+from .base_types import _HOST_BIN_PATH_ADAPTER
 from .base_types import (
-    DEFAULT_LIB_DIR,
+    DEFAULT_ABXPKG_LIB_DIR,
     BinProviderName,
     PATHStr,
     BinName,
@@ -26,13 +27,14 @@ from .logging import format_subprocess_output
 
 # Ultimate fallback when neither the constructor arg nor
 # ``ABXPKG_DOCKER_ROOT`` nor ``ABXPKG_LIB_DIR`` is set.
-DEFAULT_DOCKER_ROOT = DEFAULT_LIB_DIR / "docker"
+DEFAULT_DOCKER_ROOT = DEFAULT_ABXPKG_LIB_DIR / "docker"
 
 
 class DockerProvider(BinProvider):
     name: BinProviderName = "docker"
     _log_emoji = "🐳"
     INSTALLER_BIN: BinName = "docker"
+    INSTALLER_BINPROVIDERS: ClassVar[tuple[BinProviderName, ...] | None] = ("env",)
 
     PATH: PATHStr = (
         ""  # Starts empty; setup_PATH() replaces it with the shim bin_dir only.
@@ -92,6 +94,34 @@ class DockerProvider(BinProvider):
     def default_install_args_handler(self, bin_name: BinName, **context) -> InstallArgs:
         return [f"{bin_name}:latest"]
 
+    def default_docs_url_handler(
+        self,
+        bin_name: BinName,
+        **context,
+    ) -> str | None:
+        try:
+            install_args = self.get_install_args(str(bin_name), quiet=True)
+        except Exception:
+            install_args = [f"{bin_name}:latest"]
+        ref = next(
+            (str(arg) for arg in install_args if arg and not arg.startswith("-")),
+            f"{bin_name}:latest",
+        )
+        # strip digest and tag
+        image = ref.split("@", 1)[0]
+        if ":" in image.rsplit("/", 1)[-1]:
+            image = image.rsplit(":", 1)[0]
+        # Docker Hub conventions:
+        #   "redis"            -> Official image at /_/redis
+        #   "user/repo"        -> Community image at /r/user/repo
+        #   "ghcr.io/user/x"   -> Not Docker Hub; link to the registry's web UI
+        if "/" not in image:
+            return f"https://hub.docker.com/_/{image}"
+        first, _, rest = image.partition("/")
+        if "." in first or ":" in first:  # custom registry
+            return f"https://{first}/{rest}"
+        return f"https://hub.docker.com/r/{image}"
+
     @remap_kwargs({"packages": "install_args"})
     def _main_image_ref(
         self,
@@ -117,7 +147,9 @@ class DockerProvider(BinProvider):
         """Persist the resolved docker image ref/tag that currently backs a shim."""
         install_root = self.install_root
         assert install_root is not None
-        (install_root / "metadata" / f"{bin_name}.json").write_text(
+        metadata_dir = install_root / "metadata"
+        metadata_dir.mkdir(parents=True, exist_ok=True)
+        (metadata_dir / f"{bin_name}.json").write_text(
             json.dumps(
                 {
                     "image": image_ref,
@@ -146,6 +178,7 @@ class DockerProvider(BinProvider):
         bin_dir = self.bin_dir
         assert bin_dir is not None
         wrapper_path = bin_dir / bin_name
+        wrapper_path.parent.mkdir(parents=True, exist_ok=True)
         docker_bin = self.INSTALLER_BINARY(no_cache=no_cache).loaded_abspath
         assert docker_bin
 
@@ -179,6 +212,58 @@ class DockerProvider(BinProvider):
             )
         )
 
+    def default_search_handler(
+        self,
+        bin_name: BinName,
+        min_version: SemVer | None = None,
+        min_release_age: float | None = None,
+        timeout: int | None = None,
+        **context,
+    ) -> list:
+        """Search Docker Hub for images whose name matches bin_name (substring)."""
+        from .binary import Binary
+
+        # Use ``self.INSTALLER_BINARY`` so docker's auto-install logic
+        # kicks in if env's docker is missing/broken.
+        installer = self.INSTALLER_BINARY(no_cache=bool(context.get("no_cache", False)))
+        assert installer and installer.loaded_abspath
+        # ``docker search --format '{{json .}}' <q>`` emits one JSON object per match.
+        proc = self.exec(
+            bin_name=installer.loaded_abspath,
+            cmd=["search", "--limit", "25", "--format", "{{json .}}", str(bin_name)],
+            quiet=True,
+            timeout=timeout,
+        )
+        if proc.returncode != 0:
+            return []
+        results: list = []
+        for line in proc.stdout.splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                entry = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            image_name = entry.get("Name", "")
+            description = entry.get("Description", "") or image_name
+            if not image_name or str(bin_name).lower() not in image_name.lower():
+                continue
+            # ``Name`` from docker search is the full ``namespace/image``
+            # ref; the leaf is what we use as ``Binary.name`` so shim and
+            # metadata file writes (which use the bin_name as filename)
+            # don't fail on slashes. Full ref is preserved in install_args.
+            leaf_name = image_name.rsplit("/", 1)[-1]
+            results.append(
+                Binary(
+                    name=leaf_name,
+                    description=f"{image_name} - {description}".strip(" -"),
+                    binproviders=[self],
+                    overrides={self.name: {"install_args": [f"{image_name}:latest"]}},
+                ),
+            )
+        return results
+
     @remap_kwargs({"packages": "install_args"})
     def default_install_handler(
         self,
@@ -191,7 +276,10 @@ class DockerProvider(BinProvider):
         timeout: int | None = None,
     ) -> str:
         install_args = install_args or self.get_install_args(bin_name)
-        installer_bin = self.INSTALLER_BINARY(no_cache=no_cache).loaded_abspath
+        installer_bin = self.INSTALLER_BINARY(
+            no_cache=no_cache,
+            install=True,
+        ).loaded_abspath
         assert installer_bin
 
         logs: list[str] = []
@@ -303,11 +391,11 @@ class DockerProvider(BinProvider):
         assert bin_dir is not None
         wrapper_path = bin_dir / str(bin_name)
         if wrapper_path.is_file() and os.access(wrapper_path, os.R_OK):
-            return TypeAdapter(HostBinPath).validate_python(wrapper_path)
+            return _HOST_BIN_PATH_ADAPTER.validate_python(wrapper_path)
         abspath = super().default_abspath_handler(bin_name, **context)
         if abspath is None:
             return None
-        return TypeAdapter(HostBinPath).validate_python(abspath)
+        return _HOST_BIN_PATH_ADAPTER.validate_python(abspath)
 
     def default_version_handler(
         self,

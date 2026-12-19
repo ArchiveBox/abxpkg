@@ -6,13 +6,15 @@ import os
 from pathlib import Path
 
 from pydantic import Field, model_validator, computed_field
-from typing import Self
+from typing import Self, ClassVar
 
 from .binary import Binary
+from .base_types import _HOST_BIN_PATH_ADAPTER
 from .base_types import (
     BinProviderName,
     PATHStr,
     BinName,
+    HostBinPath,
     InstallArgs,
     abxpkg_install_root_default,
 )
@@ -34,6 +36,12 @@ class GemProvider(BinProvider):
     name: BinProviderName = "gem"
     _log_emoji = "💎"
     INSTALLER_BIN: BinName = "gem"
+    INSTALLER_BINPROVIDERS: ClassVar[tuple[BinProviderName, ...] | None] = (
+        "env",
+        "brew",
+        "nix",
+        "apt",
+    )
 
     PATH: PATHStr = DEFAULT_ENV_PATH  # Starts with ambient system PATH; setup_PATH() prepends/appends gem bin_dir depending on whether install_root/bin_dir were overridden.
 
@@ -85,22 +93,29 @@ class GemProvider(BinProvider):
             self.PATH = self._merge_PATH(bin_dir, PATH=self.PATH)
         super().setup_PATH(no_cache=no_cache)
 
-    def INSTALLER_BINARY(self, no_cache: bool = False):
+    def INSTALLER_BINARY(self, no_cache: bool = False, *, install: bool = False):
         from . import DEFAULT_PROVIDER_NAMES, PROVIDER_CLASS_BY_NAME
 
-        loaded = super().INSTALLER_BINARY(no_cache=no_cache)
+        loaded = super().INSTALLER_BINARY(no_cache=no_cache, install=install)
         raw_provider_names = os.environ.get("ABXPKG_BINPROVIDERS")
         selected_provider_names = (
             [provider_name.strip() for provider_name in raw_provider_names.split(",")]
             if raw_provider_names
             else list(DEFAULT_PROVIDER_NAMES)
         )
-        dependency_providers = [
+        if raw_provider_names:
+            preferred_provider_names = selected_provider_names
+        else:
+            installer_binproviders = self.INSTALLER_BINPROVIDERS
+            assert installer_binproviders is not None
+            preferred_provider_names = list(installer_binproviders)
+        dependency_providers: list[BinProvider] = [
             EnvProvider(install_root=None, bin_dir=None)
             if provider_name == "env"
             else PROVIDER_CLASS_BY_NAME[provider_name]()
-            for provider_name in selected_provider_names
+            for provider_name in preferred_provider_names
             if provider_name
+            and provider_name in selected_provider_names
             and provider_name in PROVIDER_CLASS_BY_NAME
             and provider_name != self.name
         ]
@@ -128,6 +143,7 @@ class GemProvider(BinProvider):
                     if ruby_loaded.loaded_binprovider is not None
                     else self.name
                 ),
+                resolved_provider=ruby_loaded.loaded_binprovider,
                 cache_kind="dependency",
             )
         return loaded
@@ -160,7 +176,14 @@ class GemProvider(BinProvider):
         assert install_root is not None
         assert bin_dir is not None
         gem_home = str(install_root)
-        gem_use_paths_line = f'Gem.use_paths("{gem_home}", ["{gem_home}"])'
+        previous_gem_use_paths_line = f'Gem.use_paths("{gem_home}", ["{gem_home}"])'
+        # Ruby can preload bundled gems (for example did_you_mean) before the
+        # launcher runs. Hiding their specifications makes RubyGems unable to
+        # resolve already-active dependencies when it activates the managed CLI.
+        gem_use_paths_line = (
+            f'Gem.use_paths("{gem_home}", '
+            f'["{gem_home}", *Gem.loaded_specs.values.map(&:base_dir)].uniq)'
+        )
 
         for wrapper_path in bin_dir.iterdir():
             if not wrapper_path.is_file():
@@ -173,7 +196,13 @@ class GemProvider(BinProvider):
             ):
                 continue
 
-            if "require 'rubygems'" in wrapper_text:
+            if previous_gem_use_paths_line in wrapper_text:
+                wrapper_text = wrapper_text.replace(
+                    previous_gem_use_paths_line,
+                    gem_use_paths_line,
+                    1,
+                )
+            elif "require 'rubygems'" in wrapper_text:
                 wrapper_text = wrapper_text.replace(
                     "require 'rubygems'",
                     f"require 'rubygems'\n{gem_use_paths_line}",
@@ -189,6 +218,114 @@ class GemProvider(BinProvider):
 
             wrapper_path.write_text(wrapper_text, encoding="utf-8")
 
+    def default_docs_url_handler(
+        self,
+        bin_name: BinName,
+        **context,
+    ) -> str | None:
+        package = self._docs_url_package_name(bin_name)
+        if not package:
+            return None
+        return f"https://rubygems.org/gems/{package}"
+
+    def default_abspath_handler(
+        self,
+        bin_name: BinName | HostBinPath,
+        no_cache: bool = False,
+        **context,
+    ) -> HostBinPath | None:
+        abspath = super().default_abspath_handler(
+            bin_name,
+            no_cache=no_cache,
+            **context,
+        )
+        if abspath:
+            return _HOST_BIN_PATH_ADAPTER.validate_python(abspath)
+        if isinstance(bin_name, Path):
+            return None
+        assert self.install_root is not None
+        package = self.get_package_names(bin_name)[0]
+        for gem_dir in sorted(
+            (self.install_root / "gems").glob(f"{package}-*"),
+            reverse=True,
+        ):
+            for library_name in self.get_library_names(bin_name):
+                library_path = Path(*library_name.split("/"))
+                for candidate in (
+                    gem_dir / "lib" / library_path.with_suffix(".rb"),
+                    gem_dir / "lib" / library_path / "version.rb",
+                ):
+                    if candidate.is_file():
+                        return candidate
+        return None
+
+    def default_version_handler(
+        self,
+        bin_name: BinName,
+        abspath: HostBinPath | None = None,
+        timeout: int | None = None,
+        no_cache: bool = False,
+        **context,
+    ) -> SemVer | None:
+        if abspath and os.access(abspath, os.X_OK):
+            try:
+                return self._version_from_exec(
+                    bin_name,
+                    abspath=abspath,
+                    timeout=timeout,
+                )
+            except ValueError:
+                pass
+        assert self.install_root is not None
+        package = self.get_package_names(bin_name)[0]
+        versions = [
+            SemVer.parse(path.name.removeprefix(f"{package}-"))
+            for path in (self.install_root / "gems").glob(f"{package}-*")
+        ]
+        return max((version for version in versions if version), default=None)
+
+    def default_search_handler(
+        self,
+        bin_name: str,
+        min_version: SemVer | None = None,
+        min_release_age: float | None = None,
+        timeout: int | None = None,
+        **context,
+    ) -> list:
+        """Search rubygems.org for gems whose name matches bin_name (substring)."""
+        from .binary import Binary
+
+        # Use ``self.INSTALLER_BINARY`` so gem's auto-install logic
+        # kicks in if env's gem is missing/broken.
+        installer = self.INSTALLER_BINARY(no_cache=bool(context.get("no_cache", False)))
+        assert installer and installer.loaded_abspath
+        # ``gem search`` interprets the query as a regex and returns:
+        #   <gem> (<version> [<platform>], ...)
+        proc = self.exec(
+            bin_name=installer.loaded_abspath,
+            cmd=["search", str(bin_name), "--remote", "--no-prerelease"],
+            quiet=True,
+            timeout=timeout,
+        )
+        results: list = []
+        for line in proc.stdout.splitlines():
+            line = line.strip()
+            if not line or "(" not in line or not line.endswith(")"):
+                continue
+            gem_name = line.split("(", 1)[0].strip()
+            version_str = line.split("(", 1)[1].rsplit(")", 1)[0].split(",")[0].strip()
+            if not gem_name or str(bin_name) not in gem_name:
+                continue
+            results.append(
+                Binary(
+                    name=gem_name,
+                    description=f"{version_str} ({self.name})",
+                    binproviders=[self],
+                    overrides={self.name: {"install_args": [gem_name]}},
+                ),
+            )
+        return results
+
     @remap_kwargs({"packages": "install_args"})
     def default_install_handler(
         self,
@@ -203,7 +340,10 @@ class GemProvider(BinProvider):
         install_args = install_args or self.get_install_args(bin_name)
         if min_version and not any(arg.startswith("--version") for arg in install_args):
             install_args = ["--version", f">={min_version}", *install_args]
-        installer_bin = self.INSTALLER_BINARY(no_cache=no_cache).loaded_abspath
+        installer_bin = self.INSTALLER_BINARY(
+            no_cache=no_cache,
+            install=True,
+        ).loaded_abspath
         assert installer_bin
 
         proc = self.exec(
@@ -238,8 +378,23 @@ class GemProvider(BinProvider):
     ) -> str:
         install_args = install_args or self.get_install_args(bin_name)
         if min_version and not any(arg.startswith("--version") for arg in install_args):
-            install_args = ["--version", f">={min_version}", *install_args]
-        installer_bin = self.INSTALLER_BINARY(no_cache=no_cache).loaded_abspath
+            # RubyGems supports --version on `gem install`, but not on
+            # `gem update`. A version-floor update is still an install in
+            # RubyGems terms: it upgrades the named gem while honoring the
+            # constraint instead of passing an option the update command rejects.
+            return self.default_install_handler(
+                bin_name=bin_name,
+                install_args=["--version", f">={min_version}", *install_args],
+                postinstall_scripts=postinstall_scripts,
+                min_release_age=min_release_age,
+                min_version=None,
+                no_cache=no_cache,
+                timeout=timeout,
+            )
+        installer_bin = self.INSTALLER_BINARY(
+            no_cache=no_cache,
+            install=True,
+        ).loaded_abspath
         assert installer_bin
 
         proc = self.exec(

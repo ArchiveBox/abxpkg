@@ -1,4 +1,3 @@
-import shutil
 import subprocess
 import logging
 
@@ -14,44 +13,6 @@ from abxpkg.exceptions import BinaryInstallError
 from typing import cast
 
 
-def _ansible_provider_for_host(test_machine):
-    test_machine.require_tool("ansible")
-    if not shutil.which("apt-get"):
-        test_machine.require_tool("brew")
-    provider = AnsibleProvider(
-        postinstall_scripts=True,
-        min_release_age=0,
-    )
-    return provider, test_machine.pick_missing_provider_binary(
-        provider,
-        (
-            "tree",
-            "rename",
-            "jq",
-            "tmux",
-            "screen",
-            "sl",
-            "toilet",
-            "btop",
-            "ranger",
-            "mc",
-        )
-        if shutil.which("apt-get")
-        else (
-            "hello",
-            "jq",
-            "watch",
-            "fzy",
-            "tree",
-            "sl",
-            "toilet",
-            "btop",
-            "ranger",
-            "nnn",
-        ),
-    )
-
-
 class TestAnsibleProvider:
     def test_install_timeout_is_enforced_for_custom_playbook_runs(
         self,
@@ -62,7 +23,7 @@ class TestAnsibleProvider:
         test_machine.require_tool("ansible-playbook")
         provider = AnsibleProvider(
             postinstall_scripts=True,
-            min_release_age=0,
+            min_release_age=3,
         )
         installer = provider.INSTALLER_BINARY().loaded_abspath
         assert installer is not None
@@ -104,7 +65,7 @@ class TestAnsibleProvider:
         test_machine_dependencies,
     ):
         del test_machine_dependencies
-        provider, package = _ansible_provider_for_host(test_machine)
+        provider, package = test_machine.provider_for_host(AnsibleProvider, "ansible")
 
         test_machine.exercise_provider_lifecycle(provider, bin_name=package)
 
@@ -115,15 +76,16 @@ class TestAnsibleProvider:
         caplog,
     ):
         del test_machine_dependencies
-        provider, package = _ansible_provider_for_host(test_machine)
+        provider, package = test_machine.provider_for_host(AnsibleProvider, "ansible")
 
-        cleanup_provider = AnsibleProvider(postinstall_scripts=True, min_release_age=0)
+        cleanup_provider = AnsibleProvider(postinstall_scripts=True, min_release_age=3)
         try:
             with caplog.at_level(logging.WARNING, logger="abxpkg.binprovider"):
                 installed = AnsibleProvider().install(
                     package,
                     postinstall_scripts=False,
                     min_release_age=1,
+                    no_cache=True,
                 )
             test_machine.assert_shallow_binary_loaded(installed)
             assert "ignoring unsupported min_release_age=1" in caplog.text
@@ -137,7 +99,7 @@ class TestAnsibleProvider:
                 min_release_age=1,
             )
             with caplog.at_level(logging.WARNING, logger="abxpkg.binprovider"):
-                installed = binary.install()
+                installed = binary.install(no_cache=True)
             test_machine.assert_shallow_binary_loaded(installed)
             assert "ignoring unsupported min_release_age=1" in caplog.text
             assert "ignoring unsupported postinstall_scripts=False" in caplog.text
@@ -150,13 +112,13 @@ class TestAnsibleProvider:
         test_machine_dependencies,
     ):
         del test_machine_dependencies
-        provider, package = _ansible_provider_for_host(test_machine)
-        cleanup_provider = AnsibleProvider(postinstall_scripts=True, min_release_age=0)
+        provider, package = test_machine.provider_for_host(AnsibleProvider, "ansible")
+        cleanup_provider = AnsibleProvider(postinstall_scripts=True, min_release_age=3)
         try:
             installed = provider.install(
                 package,
                 postinstall_scripts=True,
-                min_release_age=0,
+                min_release_age=3,
                 no_cache=True,
             )
             test_machine.assert_shallow_binary_loaded(installed)
@@ -165,7 +127,7 @@ class TestAnsibleProvider:
                 provider.update(
                     package,
                     postinstall_scripts=True,
-                    min_release_age=0,
+                    min_release_age=3,
                     min_version=SemVer("999.0.0"),
                     no_cache=True,
                 )
@@ -174,7 +136,7 @@ class TestAnsibleProvider:
                 name=package,
                 binproviders=[provider],
                 postinstall_scripts=True,
-                min_release_age=0,
+                min_release_age=3,
                 min_version=SemVer("999.0.0"),
             )
             with pytest.raises(BinaryInstallError):
@@ -188,12 +150,12 @@ class TestAnsibleProvider:
         test_machine_dependencies,
     ):
         del test_machine_dependencies
-        provider, package = _ansible_provider_for_host(test_machine)
+        provider, package = test_machine.provider_for_host(AnsibleProvider, "ansible")
         binary = Binary(
             name=package,
             binproviders=cast(list[BinProvider], [provider]),
             postinstall_scripts=True,
-            min_release_age=0,
+            min_release_age=3,
         )
         test_machine.exercise_binary_lifecycle(binary)
 
@@ -203,5 +165,12 @@ class TestAnsibleProvider:
         test_machine_dependencies,
     ):
         del test_machine_dependencies
-        provider, package = _ansible_provider_for_host(test_machine)
+        provider, package = test_machine.provider_for_host(AnsibleProvider, "ansible")
         test_machine.exercise_provider_dry_run(provider, bin_name=package)
+
+    def test_search_returns_empty_for_ansible_provider(self):
+        # AnsibleProvider delegates installs to ansible's own package
+        # modules (apt, yum, brew, ...). It has no package index of its
+        # own to search, so search is intentionally an empty list.
+        assert AnsibleProvider().search("python") == []
+        assert AnsibleProvider().search("nonexistent-binary-xyz") == []

@@ -2,19 +2,22 @@
 
 __package__ = "abxpkg"
 
+import json
 import os
 import sys
 from pathlib import Path
-from typing import Self
+from typing import ClassVar, Self
 
-from platformdirs import user_cache_path
-from pydantic import Field, TypeAdapter, computed_field, model_validator
+from .config import user_cache_path
+from pydantic import Field, computed_field, model_validator
 
+from .base_types import _INSTALL_ARGS_ADAPTER
 from .base_types import (
     BinName,
     BinProviderName,
     InstallArgs,
     PATHStr,
+    abxpkg_cache_dir_default,
     abxpkg_install_root_default,
 )
 from .binprovider import BinProvider, env_flag_is_true, log_method_call, remap_kwargs
@@ -42,6 +45,10 @@ class DenoProvider(BinProvider):
     name: BinProviderName = "deno"
     _log_emoji = "🦕"
     INSTALLER_BIN: BinName = "deno"
+    INSTALLER_BINPROVIDERS: ClassVar[tuple[BinProviderName, ...] | None] = (
+        "env",
+        "brew",
+    )
 
     PATH: PATHStr = ""  # Starts empty; setup_PATH() lazily uses install_root/bin_dir only, or DENO_INSTALL_ROOT/~/.deno/bin in ambient mode.
     postinstall_scripts: bool | None = Field(
@@ -80,14 +87,14 @@ class DenoProvider(BinProvider):
         # platform cache dir.
         if self.install_root is not None:
             return self.install_root / ".cache"
-        return Path(USER_CACHE_PATH)
+        return abxpkg_cache_dir_default("deno") or Path(USER_CACHE_PATH)
 
     def supports_min_release_age(self, action, no_cache: bool = False) -> bool:
         if action not in ("install", "update"):
             return False
         threshold = SemVer.parse("2.5.0")
         try:
-            installer = self.INSTALLER_BINARY(no_cache=no_cache)
+            installer = self.INSTALLER_BINARY(no_cache=no_cache, install=True)
         except Exception:
             return False
         version = installer.loaded_version if installer else None
@@ -103,12 +110,49 @@ class DenoProvider(BinProvider):
     ) -> InstallArgs:
         if str(bin_name) == "puppeteer":
             return ("puppeteer", "@puppeteer/browsers")
-        if str(bin_name) == "puppeteer-browsers":
+        if str(bin_name) in {"browsers", "puppeteer-browsers"}:
             return ("@puppeteer/browsers",)
-        return TypeAdapter(InstallArgs).validate_python(
+        return _INSTALL_ARGS_ADAPTER.validate_python(
             super().default_install_args_handler(bin_name, **context)
             or [str(bin_name)],
         )
+
+    @staticmethod
+    def _strip_registry_prefix_pkg(spec: str) -> str:
+        """Strip ``@version`` from an npm/jsr spec, preserving ``@scope/name``."""
+        if spec.startswith("@") and "/" in spec:
+            scope, _, after = spec[1:].partition("/")
+            return "@" + scope + "/" + after.split("@", 1)[0]
+        return spec.split("@", 1)[0]
+
+    def default_docs_url_handler(
+        self,
+        bin_name: BinName,
+        **context,
+    ) -> str | None:
+        try:
+            install_args = self.get_install_args(str(bin_name), quiet=True)
+        except Exception:
+            install_args = [str(bin_name)]
+        # Prefer explicit registry-prefixed specs first, then any URL, and
+        # only fall back to deno.land/x if no specific target was given.
+        for arg in install_args or [str(bin_name)]:
+            if not arg or arg.startswith("-"):
+                continue
+            if arg.startswith("npm:"):
+                pkg = self._strip_registry_prefix_pkg(arg[4:])
+                if pkg:
+                    return f"https://www.npmjs.com/package/{pkg}"
+            elif arg.startswith("jsr:"):
+                pkg = self._strip_registry_prefix_pkg(arg[4:])
+                if pkg:
+                    return f"https://jsr.io/{pkg}"
+            elif "://" in arg:
+                return arg
+        fallback = self._docs_url_package_name(bin_name)
+        if fallback:
+            return f"https://deno.land/x/{fallback}"
+        return None
 
     @computed_field
     @property
@@ -182,6 +226,89 @@ class DenoProvider(BinProvider):
             self.bin_dir.mkdir(parents=True, exist_ok=True)
         self.cache_dir.mkdir(parents=True, exist_ok=True)
 
+    def default_search_handler(
+        self,
+        bin_name: BinName,
+        min_version: SemVer | None = None,
+        min_release_age: float | None = None,
+        timeout: int | None = None,
+        **context,
+    ) -> list:
+        """Search the npm registry directly (deno install -g supports npm: specifiers).
+
+        # same npm-registry-search implementation copy-pasted across
+        # YarnProvider, BunProvider, DenoProvider — each provider owns
+        # its own copy so they stay isolated and don't import shared
+        # helpers per repo policy.
+        """
+        from .binary import Binary
+
+        # Deno can install from JSR or npm; we hit the npm registry's search
+        # endpoint here so the resulting Binary uses ``npm:<name>`` install_args.
+        # Registry search uses HTTP; loading or installing through the CLI does not.
+        import urllib.request
+        import urllib.parse
+
+        url = (
+            "https://registry.npmjs.org/-/v1/search?text="
+            + urllib.parse.quote(str(bin_name))
+            + "&size=25"
+        )
+        results: list = []
+        seen: set[str] = set()
+
+        def append_result(pkg: dict) -> None:
+            pkg_name = pkg.get("name", "")
+            if (
+                not pkg_name
+                or not (pkg_name[0].isalpha() or pkg_name[0] == "@")
+                or pkg_name in seen
+                or str(bin_name).lower() not in pkg_name.lower()
+            ):
+                return
+            version_str = pkg.get("version", "")
+            description = pkg.get("description", "") or pkg_name
+            seen.add(pkg_name)
+            results.append(
+                Binary(
+                    name=pkg_name,
+                    description=f"{version_str} - {description}".strip(" -"),
+                    binproviders=[self],
+                    overrides={self.name: {"install_args": [f"npm:{pkg_name}"]}},
+                ),
+            )
+
+        try:
+            with urllib.request.urlopen(
+                url,
+                timeout=timeout or self.version_timeout,
+            ) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+        except (OSError, json.JSONDecodeError):
+            data = {}
+
+        for entry in data.get("objects", []):
+            append_result(entry.get("package", {}))
+
+        if str(bin_name) not in seen:
+            exact_url = (
+                "https://registry.npmjs.org/"
+                + urllib.parse.quote(
+                    str(bin_name),
+                    safe="",
+                )
+                + "/latest"
+            )
+            try:
+                with urllib.request.urlopen(
+                    exact_url,
+                    timeout=timeout or self.version_timeout,
+                ) as resp:
+                    append_result(json.loads(resp.read().decode("utf-8")))
+            except (OSError, json.JSONDecodeError):
+                pass
+        return results
+
     @remap_kwargs({"packages": "install_args"})
     def default_install_handler(
         self,
@@ -193,7 +320,10 @@ class DenoProvider(BinProvider):
         no_cache: bool = False,
         timeout: int | None = None,
     ) -> str:
-        installer_bin = self.INSTALLER_BINARY(no_cache=no_cache).loaded_abspath
+        installer_bin = self.INSTALLER_BINARY(
+            no_cache=no_cache,
+            install=True,
+        ).loaded_abspath
         assert installer_bin
         postinstall_scripts = (
             False if postinstall_scripts is None else postinstall_scripts

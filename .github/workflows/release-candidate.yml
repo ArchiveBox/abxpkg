@@ -1,0 +1,77 @@
+name: Release candidate
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  actions: read
+  contents: write
+  id-token: write
+
+concurrency:
+  group: release-candidate-main
+  cancel-in-progress: true
+
+jobs:
+  artifacts:
+    name: Prepare, build, and smoke-test release artifacts
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.RELEASE_GH_TOKEN }}
+
+      - id: version
+        uses: ArchiveBox/monorepo/.github/actions/prepare-release-version@main
+        with:
+          package: abxpkg
+          branch: main
+          tag-prefix: v
+          version-scheme: patch
+
+      - name: Set up archivebox-proxy
+        if: >-
+          github.repository == 'ArchiveBox/abxpkg' && github.ref == 'refs/heads/main' &&
+          (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+        uses: ArchiveBox/monorepo/.github/actions/setup-archivebox-proxy@f91164d859e94809c97b1df8d0d45bac01fb89d3
+        with:
+          proxy: ${{ vars[runner.environment == 'self-hosted' && 'ARCHIVEBOX_PROXY_LAN_URL' || 'ARCHIVEBOX_PROXY_TAILNET_URL'] }}
+          ca: ${{ vars.ARCHIVEBOX_PROXY_CA }}
+          tailscale-tags: ${{ vars.ARCHIVEBOX_PROXY_TAILSCALE_TAGS }}
+          tailscale-client-id: ${{ vars.ARCHIVEBOX_PROXY_TAILSCALE_CLIENT_ID }}
+          tailscale-audience: ${{ vars.ARCHIVEBOX_PROXY_TAILSCALE_AUDIENCE }}
+
+      - uses: astral-sh/setup-uv@cec208311dfd045dd5311c1add060b2062131d57 # v8
+        with:
+          version: "0.13.5"
+          enable-cache: false
+
+      - name: Build and smoke-test the wheel
+        if: steps.version.outputs.action == 'ready' || steps.version.outputs.action == 'reserved'
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          uv build --out-dir dist
+          uv publish --dry-run --trusted-publishing never dist/*.whl dist/*.tar.gz
+          wheel=(dist/abxpkg-*.whl)
+          uv sync --locked --no-cache --no-sources --no-dev --no-install-project
+          uv pip install --no-cache --no-deps --python .venv/bin/python "${wheel[0]}"
+          smoke_dir="$(mktemp -d)"
+          (cd "$smoke_dir" && VIRTUAL_ENV="$GITHUB_WORKSPACE/.venv" uv run --no-cache --active --no-project python -c 'import abxpkg')
+          (cd "$smoke_dir" && VIRTUAL_ENV="$GITHUB_WORKSPACE/.venv" uv run --no-cache --active --no-project abxpkg --help >/dev/null)
+          uv run --no-cache --no-project python - <<'PY' > dist/SHA256SUMS
+          from hashlib import sha256
+          from pathlib import Path
+          for path in sorted((*Path("dist").glob("*.whl"), *Path("dist").glob("*.tar.gz"))):
+              print(f"{sha256(path.read_bytes()).hexdigest()}  {path.name}")
+          PY
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: steps.version.outputs.action == 'ready' || steps.version.outputs.action == 'reserved'
+        with:
+          name: abxpkg-dist-${{ github.sha }}
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 14

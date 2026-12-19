@@ -1,57 +1,181 @@
-name: Deploy abxpkg landing page to GitHub Pages
+name: Publish website
 
 on:
   push:
-    branches: ["main"]
+    branches: [main]
+  pull_request:
   workflow_dispatch:
 
 permissions:
   contents: read
-  pages: write
-  id-token: write
+  actions: read
 
+env:
+  # Repository-specific output; all publication logic below is a local copy.
+  SITE_OUTPUT: _site
+  DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+
+# One production queue covers restore, build and deploy. PRs have separate queues.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: pages-${{ github.event_name == 'pull_request' && github.ref || 'production' }}
   cancel-in-progress: true
 
 jobs:
   build:
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
+    permissions:
+      contents: write
+      id-token: write
+      actions: read
+    # The browser guest uses arm64; build its tools natively instead of under QEMU.
+    runs-on: ubuntu-26.04-arm
+    timeout-minutes: 45
+    outputs:
+      revision: ${{ steps.source.outputs.revision }}
     steps:
-      - name: Checkout
-        uses: actions/checkout@v6
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'pull_request' && github.ref || env.DEFAULT_BRANCH }}
+          persist-credentials: false
+      - name: Record website source revision
+        id: source
+        run: echo "revision=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      # BEGIN REPOSITORY-SPECIFIC BUILD
+      - name: Set up archivebox-proxy
+        if: github.repository == 'ArchiveBox/abxpkg' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        uses: ArchiveBox/monorepo/.github/actions/setup-archivebox-proxy@f91164d859e94809c97b1df8d0d45bac01fb89d3
+        with:
+          proxy: ${{ vars.ARCHIVEBOX_PROXY_TAILNET_URL }}
+          ca: ${{ vars.ARCHIVEBOX_PROXY_CA }}
+          tailscale-tags: ${{ vars.ARCHIVEBOX_PROXY_TAILSCALE_TAGS }}
+          tailscale-client-id: ${{ vars.ARCHIVEBOX_PROXY_TAILSCALE_CLIENT_ID }}
+          tailscale-audience: ${{ vars.ARCHIVEBOX_PROXY_TAILSCALE_AUDIENCE }}
+          browser: 'true'
 
       - name: Install uv
-        uses: astral-sh/setup-uv@v5
+        uses: astral-sh/setup-uv@cec208311dfd045dd5311c1add060b2062131d57 # v8.0.0
+        with:
+          version: "0.13.5"
+          enable-cache: false
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: "3.12"
 
       - name: Install project
-        run: uv sync --all-extras
+        run: uv sync --all-extras --no-cache
 
       - name: Render landing page
-        run: uv run python docs/generate.py
+        run: |
+          uv run --no-sync pytest -xq tests/test_docs.py
+          uv run --no-sync python docs/generate.py
 
-      - name: Setup Pages
-        uses: actions/configure-pages@v5
+      - name: Install browser VM SDK
+        run: npm ci --ignore-scripts --prefix docs/vm
+      - name: Restore guest filesystem
+        id: vm-cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ${{ runner.temp }}/abxpkg-vm-build
+          # Rebuild for library, image setup and SDK changes. UI-only edits
+          # reuse the filesystem; the prebooted snapshot is always regenerated.
+          key: abxpkg-vm-${{ hashFiles('abxpkg/**', 'hatch_build.py', 'docs/vm/Dockerfile*', 'docs/vm/*.crt', 'docs/vm/build.mjs', 'docs/vm/package*.json', 'pyproject.toml', 'uv.lock', 'README.md', 'LICENSE', '.github/workflows/deploy-pages.yml', '!abxpkg/**/__pycache__/**', '!docs/vm/node_modules/**') }}
+      - name: Route Docker image pulls through archivebox-proxy
+        if: steps.vm-cache.outputs.cache-hit != 'true' && env.ARCHIVEBOX_PROXY_CA_CERT != ''
+        run: |
+          # The hosted runner's Docker daemon starts before the job and
+          # doesn't inherit the proxy environment used by the build steps.
+          sudo install -m 0644 "$ARCHIVEBOX_PROXY_CA_CERT" /usr/local/share/ca-certificates/archivebox-proxy.crt
+          sudo update-ca-certificates
+          sudo install -d /run/systemd/system/docker.service.d
+          printf '[Service]\nEnvironment="HTTP_PROXY=%s" "HTTPS_PROXY=%s"\n' \
+            "$HTTP_PROXY" "$HTTPS_PROXY" | sudo tee /run/systemd/system/docker.service.d/proxy.conf >/dev/null
+          sudo systemctl daemon-reload
+          sudo systemctl restart docker
+          test "$(docker info --format '{{.HTTPSProxy}}')" = "$HTTPS_PROXY"
+      - name: Download pinned base image
+        if: steps.vm-cache.outputs.cache-hit != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        # The public asset redirect can be cached beyond its JWT expiry (618).
+        # gh uses the authenticated asset API; fetchDistro verifies these files.
+        run: |
+          SDK_VERSION=$(node -p "require('./docs/vm/node_modules/unkernel/package.json').version")
+          gh release download "v$SDK_VERSION" --repo pithings/unkernel \
+            --pattern distros.json --pattern debian.erofs --clobber \
+            --dir "$RUNNER_TEMP/abxpkg-vm-build/unkernel/v$SDK_VERSION"
+      - name: Build and verify prebooted VM
+        env:
+          ABXPKG_VM_BUILD_DIR: ${{ runner.temp }}/abxpkg-vm-build
+          ABXPKG_VM_SKIP_IMAGE_BUILD: ${{ steps.vm-cache.outputs.cache-hit == 'true' && '1' || '0' }}
+          ABXPKG_VM_ASSET_URL: ${{ github.event_name != 'pull_request' && 'https://tlsnotary.archivebox.io/vm/' || '' }}
+        run: node docs/vm/build.mjs "$SITE_OUTPUT/vm"
+      - name: Preserve immutable guest disks
+        if: github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        # Pages replaces its artifact. Releases retain previous disks, while
+        # the public asset endpoint supplies CORS and cached range responses.
+        # Never overwrite an existing part: open VMs still depend on its bytes.
+        run: |
+          uv run --no-sync python - <<'PY'
+          import hashlib, json, os, subprocess
+          from pathlib import Path
+          parts = sorted(Path(os.environ['SITE_OUTPUT'], 'vm').glob('*.erofs.*'))
+          assert parts, 'No guest disk parts'
+          tag = 'vm-' + parts[0].name.split('.')[0].removeprefix('abxpkg-')
+          repo = os.environ['GITHUB_REPOSITORY']
+          found = subprocess.run(['gh', 'release', 'view', tag, '--repo', repo], capture_output=True)
+          if found.returncode:
+              subprocess.run(['gh', 'release', 'create', tag, '--repo', repo, '--target', '${{ steps.source.outputs.revision }}', '--prerelease', '--latest=false', '--title', tag, '--notes', 'Immutable browser VM filesystem.'], check=True)
+          release = json.loads(subprocess.check_output(['gh', 'api', f'repos/{repo}/releases/tags/{tag}']))
+          assets = {asset['name']: asset for asset in release['assets']}
+          for part in parts:
+              if part.name in assets:
+                  asset = assets[part.name]
+                  digest = 'sha256:' + hashlib.sha256(part.read_bytes()).hexdigest()
+                  assert asset['size'] == part.stat().st_size and asset['digest'] == digest, part.name
+              else:
+                  subprocess.run(['gh', 'release', 'upload', tag, str(part), '--repo', repo], check=True)
+          PY
+      # END REPOSITORY-SPECIFIC BUILD
 
-      - name: Upload artifact
+      - name: Verify website in Chromium
+        run: |
+          uv run --no-config --no-project --with playwright==1.63.0 playwright install --with-deps chromium
+          uv run --no-config --no-project --with playwright==1.63.0 --with rangehttpserver==1.4.0 python .github/pages/verify.py "$SITE_OUTPUT" --evidence "$RUNNER_TEMP/site-evidence"
+      - name: Save website verification evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: site-verification
+          path: ${{ runner.temp }}/site-evidence
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Exclude release-backed disks from Pages
+        if: github.event_name != 'pull_request'
+        run: rm "$SITE_OUTPUT"/vm/*.erofs.*
+
+      - name: Upload website
         uses: actions/upload-pages-artifact@v3
         with:
-          path: ./docs
+          path: ${{ env.SITE_OUTPUT }}
 
   deploy:
+    if: github.event_name != 'pull_request'
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
-    runs-on: ubuntu-latest
-    needs: build
-    timeout-minutes: 20
     steps:
-      - name: Deploy to GitHub Pages
+      - uses: actions/configure-pages@v5
+      - uses: actions/deploy-pages@v4
         id: deployment
-        uses: actions/deploy-pages@v4

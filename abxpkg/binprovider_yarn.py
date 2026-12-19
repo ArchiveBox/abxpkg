@@ -6,18 +6,20 @@ import json
 import os
 import sys
 from pathlib import Path
-from typing import Self
+from typing import ClassVar, Self
 
-from platformdirs import user_cache_path
-from pydantic import Field, TypeAdapter, computed_field, model_validator
+from .config import user_cache_path
+from pydantic import Field, computed_field, model_validator
 
 from .binary import Binary
+from .base_types import _HOST_BIN_PATH_ADAPTER, _INSTALL_ARGS_ADAPTER
 from .base_types import (
     BinName,
     BinProviderName,
     HostBinPath,
     InstallArgs,
     PATHStr,
+    abxpkg_cache_dir_default,
     abxpkg_install_root_default,
 )
 from .binprovider import (
@@ -27,6 +29,7 @@ from .binprovider import (
     log_method_call,
     remap_kwargs,
 )
+from .exceptions import BinaryLoadError
 from .logging import format_subprocess_output
 from .semver import SemVer
 
@@ -56,6 +59,13 @@ class YarnProvider(BinProvider):
     name: BinProviderName = "yarn"
     _log_emoji = "🧶"
     INSTALLER_BIN: BinName = "yarn"
+    INSTALLER_BINPROVIDERS: ClassVar[tuple[BinProviderName, ...] | None] = (
+        "env",
+        "npm",
+    )
+    FIRST_WRITER_ENV_KEYS: ClassVar[frozenset[str]] = frozenset(
+        {"NODE_MODULES_DIR", "NODE_MODULE_DIR"},
+    )
 
     PATH: PATHStr = ""  # Starts empty; setup_PATH() lazily uses install_root/node_modules/.bin only.
     postinstall_scripts: bool | None = Field(
@@ -89,15 +99,13 @@ class YarnProvider(BinProvider):
             node_modules_dir = str(self.install_root / "node_modules")
             env["NODE_MODULES_DIR"] = node_modules_dir
             env["NODE_MODULE_DIR"] = node_modules_dir
-            env["NODE_PATH"] = ":" + node_modules_dir
+            env["NODE_PATH"] = node_modules_dir
         return env
 
     @property
     def cache_dir(self) -> Path:
         """Return Yarn's shared global cache directory."""
-        # Yarn's global cache roots are always derived from the standard
-        # platform cache dir; there is no separate provider field to override.
-        return Path(USER_CACHE_PATH)
+        return abxpkg_cache_dir_default("yarn") or Path(USER_CACHE_PATH)
 
     def get_cache_info(
         self,
@@ -128,7 +136,7 @@ class YarnProvider(BinProvider):
         # npmMinimalAgeGate landed in Yarn 4.10
         threshold = SemVer.parse("4.10.0")
         try:
-            installer = self.INSTALLER_BINARY(no_cache=no_cache)
+            installer = self.INSTALLER_BINARY(no_cache=no_cache, install=True)
         except Exception:
             return False
         version = installer.loaded_version if installer else None
@@ -140,7 +148,7 @@ class YarnProvider(BinProvider):
         # Yarn 2+ supports the enableScripts setting and --mode skip-build
         threshold = SemVer.parse("2.0.0")
         try:
-            installer = self.INSTALLER_BINARY(no_cache=no_cache)
+            installer = self.INSTALLER_BINARY(no_cache=no_cache, install=True)
         except Exception:
             return False
         version = installer.loaded_version if installer else None
@@ -153,12 +161,22 @@ class YarnProvider(BinProvider):
     ) -> InstallArgs:
         if str(bin_name) == "puppeteer":
             return ("puppeteer", "@puppeteer/browsers")
-        if str(bin_name) == "puppeteer-browsers":
+        if str(bin_name) in {"browsers", "puppeteer-browsers"}:
             return ("@puppeteer/browsers",)
-        return TypeAdapter(InstallArgs).validate_python(
+        return _INSTALL_ARGS_ADAPTER.validate_python(
             super().default_install_args_handler(bin_name, **context)
             or [str(bin_name)],
         )
+
+    def default_docs_url_handler(
+        self,
+        bin_name: BinName,
+        **context,
+    ) -> str | None:
+        package = self._docs_url_package_name(bin_name)
+        if not package:
+            return None
+        return f"https://www.npmjs.com/package/{package}"
 
     @computed_field
     @property
@@ -182,40 +200,58 @@ class YarnProvider(BinProvider):
             )
         super().setup_PATH(no_cache=no_cache)
 
-    def INSTALLER_BINARY(self, no_cache: bool = False):
-        from . import DEFAULT_PROVIDER_NAMES, PROVIDER_CLASS_BY_NAME
+    def INSTALLER_BINARY(self, no_cache: bool = False, *, install: bool = False):
+        from . import PROVIDER_CLASS_BY_NAME
 
         if not no_cache and self._INSTALLER_BINARY and self._INSTALLER_BINARY.is_valid:
             loaded = self._INSTALLER_BINARY
         else:
-            env_provider = EnvProvider(install_root=None, bin_dir=None)
-            env_provider.PATH = env_provider._merge_PATH(
-                self.PATH,
-                PATH=env_provider.PATH,
-                prepend=True,
+            # The caller can deliberately isolate Node from a global Yarn
+            # installation. Respect its PATH instead of adding system prefixes.
+            env_provider = EnvProvider(
+                install_root=None,
+                bin_dir=None,
+                PATH=self._merge_PATH(
+                    self.PATH,
+                    PATH=os.environ.get("PATH", os.defpath),
+                    prepend=True,
+                ),
             )
-            raw_provider_names = os.environ.get("ABXPKG_BINPROVIDERS")
-            selected_provider_names = (
-                [
-                    provider_name.strip()
-                    for provider_name in raw_provider_names.split(",")
-                ]
-                if raw_provider_names
-                else list(DEFAULT_PROVIDER_NAMES)
-            )
-            installer_providers = [
+            installer_provider_names = self.INSTALLER_BINPROVIDERS
+            assert installer_provider_names is not None
+            installer_providers: list[BinProvider] = [
                 env_provider
                 if provider_name == "env"
                 else PROVIDER_CLASS_BY_NAME[provider_name]()
-                for provider_name in selected_provider_names
+                for provider_name in installer_provider_names
                 if provider_name
                 and provider_name in PROVIDER_CLASS_BY_NAME
                 and provider_name != self.name
             ]
-            loaded = Binary(
+            installer = Binary(
                 name=self.INSTALLER_BIN,
                 binproviders=installer_providers,
-            ).load(no_cache=no_cache)
+            )
+            npm_root = abxpkg_install_root_default("npm")
+            if npm_root is None and self.install_root is not None:
+                # An isolated Yarn workspace must not install into global npm.
+                local_npm_root = self.install_root / "npm"
+                if (
+                    local_npm_root / "node_modules" / ".bin" / self.INSTALLER_BIN
+                ).is_file():
+                    installer.overrides["npm"] = {"install_root": local_npm_root}
+            try:
+                loaded = installer.load(no_cache=no_cache)
+            except BinaryLoadError:
+                if not install or self.dry_run or self.install_root is None:
+                    raise
+                # The npm package named yarn is Classic and cannot enforce the
+                # release-age and script controls on a new managed installation.
+                installer.overrides["npm"] = {
+                    "install_root": npm_root or self.install_root / "npm",
+                    "install_args": ["@yarnpkg/cli-dist"],
+                }
+                loaded = installer.install(binproviders=["npm"])
             if loaded and loaded.loaded_abspath:
                 if loaded.loaded_version and loaded.loaded_sha256:
                     self.write_cached_binary(
@@ -228,33 +264,18 @@ class YarnProvider(BinProvider):
                             if loaded.loaded_binprovider is not None
                             else self.name
                         ),
+                        resolved_provider=loaded.loaded_binprovider,
                         cache_kind="dependency",
                     )
                 self._INSTALLER_BINARY = loaded
 
-        raw_provider_names = os.environ.get("ABXPKG_BINPROVIDERS")
-        selected_provider_names = (
-            [provider_name.strip() for provider_name in raw_provider_names.split(",")]
-            if raw_provider_names
-            else list(DEFAULT_PROVIDER_NAMES)
-        )
-        dependency_providers = [
-            EnvProvider(install_root=None, bin_dir=None)
-            if provider_name == "env"
-            else PROVIDER_CLASS_BY_NAME[provider_name]()
-            for provider_name in selected_provider_names
-            if provider_name
-            and provider_name in PROVIDER_CLASS_BY_NAME
-            and provider_name != self.name
-        ]
-        node_loaded = (
-            Binary(
+        try:
+            node_loaded = Binary(
                 name="node",
-                binproviders=dependency_providers,
+                binproviders=[EnvProvider(install_root=None, bin_dir=None)],
             ).load(no_cache=no_cache)
-            if dependency_providers
-            else None
-        )
+        except Exception:
+            node_loaded = None
         if (
             node_loaded
             and node_loaded.loaded_abspath
@@ -271,6 +292,7 @@ class YarnProvider(BinProvider):
                     if node_loaded.loaded_binprovider is not None
                     else self.name
                 ),
+                resolved_provider=node_loaded.loaded_binprovider,
                 cache_kind="dependency",
             )
         return loaded
@@ -298,6 +320,10 @@ class YarnProvider(BinProvider):
             should_log_command=should_log_command,
             **kwargs,
         )
+
+    def supports_cached_exec(self) -> bool:
+        # Yarn intentionally changes the default cwd to its managed project.
+        return False
 
     @log_method_call()
     def setup(
@@ -339,7 +365,7 @@ class YarnProvider(BinProvider):
             )
         # Yarn 2+ uses .yarnrc.yml; pin nodeLinker so binaries end up in
         # node_modules/.bin instead of the PnP store.
-        installer = self.INSTALLER_BINARY(no_cache=no_cache)
+        installer = self.INSTALLER_BINARY(no_cache=no_cache, install=True)
         version = installer.loaded_version if installer else None
         berry_threshold = SemVer.parse("2.0.0")
         if version and berry_threshold and version >= berry_threshold:
@@ -350,6 +376,87 @@ class YarnProvider(BinProvider):
                     (existing.rstrip("\n") + "\n" if existing else "")
                     + "nodeLinker: node-modules\n",
                 )
+
+    def default_search_handler(
+        self,
+        bin_name: BinName,
+        min_version: SemVer | None = None,
+        min_release_age: float | None = None,
+        timeout: int | None = None,
+        **context,
+    ) -> list:
+        """Search the npm registry directly (yarn 4+ removed the search command).
+
+        # same npm-registry-search implementation copy-pasted across
+        # YarnProvider, BunProvider, DenoProvider — each provider owns
+        # its own copy so they stay isolated and don't import shared
+        # helpers per repo policy.
+        """
+        from .binary import Binary
+
+        # Yarn shares the npm public registry, so the underlying API is the
+        # registry's own search endpoint. Berry/yarn-classic both ship without
+        # a generic ``yarn search`` command, so we hit the registry directly.
+        results: list = []
+        seen: set[str] = set()
+
+        def append_result(pkg: dict) -> None:
+            pkg_name = pkg.get("name", "")
+            if (
+                not pkg_name
+                or not (pkg_name[0].isalpha() or pkg_name[0] == "@")
+                or pkg_name in seen
+                or str(bin_name).lower() not in pkg_name.lower()
+            ):
+                return
+            version_str = pkg.get("version", "")
+            description = pkg.get("description", "") or pkg_name
+            seen.add(pkg_name)
+            results.append(
+                Binary(
+                    name=pkg_name,
+                    description=f"{version_str} - {description}".strip(" -"),
+                    binproviders=[self],
+                    overrides={self.name: {"install_args": [pkg_name]}},
+                ),
+            )
+
+        # Registry search uses HTTP; loading or installing through the CLI does not.
+        import urllib.request
+        import urllib.parse
+
+        registry_url = (
+            "https://registry.npmjs.org/-/v1/search?text="
+            + urllib.parse.quote(str(bin_name))
+            + "&size=25"
+        )
+        try:
+            with urllib.request.urlopen(
+                registry_url,
+                timeout=timeout or self.version_timeout,
+            ) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+        except (OSError, json.JSONDecodeError):
+            data = {}
+
+        for entry in data.get("objects", []):
+            append_result(entry.get("package", {}))
+
+        if str(bin_name) not in seen:
+            exact_url = (
+                "https://registry.npmjs.org/"
+                + urllib.parse.quote(str(bin_name), safe="")
+                + "/latest"
+            )
+            try:
+                with urllib.request.urlopen(
+                    exact_url,
+                    timeout=timeout or self.version_timeout,
+                ) as resp:
+                    append_result(json.loads(resp.read().decode("utf-8")))
+            except (OSError, json.JSONDecodeError):
+                pass
+        return results
 
     @remap_kwargs({"packages": "install_args"})
     def default_install_handler(
@@ -362,7 +469,10 @@ class YarnProvider(BinProvider):
         no_cache: bool = False,
         timeout: int | None = None,
     ) -> str:
-        installer_bin = self.INSTALLER_BINARY(no_cache=no_cache).loaded_abspath
+        installer_bin = self.INSTALLER_BINARY(
+            no_cache=no_cache,
+            install=True,
+        ).loaded_abspath
         assert installer_bin
         postinstall_scripts = (
             False if postinstall_scripts is None else postinstall_scripts
@@ -380,7 +490,7 @@ class YarnProvider(BinProvider):
                 for arg in install_args
             ]
 
-        installer = self.INSTALLER_BINARY(no_cache=no_cache)
+        installer = self.INSTALLER_BINARY(no_cache=no_cache, install=True)
         version = installer.loaded_version if installer else None
         berry_threshold = SemVer.parse("2.0.0")
         is_berry = (
@@ -460,7 +570,10 @@ class YarnProvider(BinProvider):
         no_cache: bool = False,
         timeout: int | None = None,
     ) -> str:
-        installer_bin = self.INSTALLER_BINARY(no_cache=no_cache).loaded_abspath
+        installer_bin = self.INSTALLER_BINARY(
+            no_cache=no_cache,
+            install=True,
+        ).loaded_abspath
         assert installer_bin
         postinstall_scripts = (
             False if postinstall_scripts is None else postinstall_scripts
@@ -478,7 +591,7 @@ class YarnProvider(BinProvider):
                 for arg in install_args
             ]
 
-        installer = self.INSTALLER_BINARY(no_cache=no_cache)
+        installer = self.INSTALLER_BINARY(no_cache=no_cache, install=True)
         version = installer.loaded_version if installer else None
         berry_threshold = SemVer.parse("2.0.0")
         is_berry = (
@@ -583,19 +696,16 @@ class YarnProvider(BinProvider):
         try:
             abspath = super().default_abspath_handler(bin_name, **context)
             if abspath:
-                return TypeAdapter(HostBinPath).validate_python(abspath)
+                return _HOST_BIN_PATH_ADAPTER.validate_python(abspath)
         except Exception:
             pass
 
-        try:
-            self.INSTALLER_BINARY(no_cache=no_cache)
-        except Exception:
-            return None
-
+        # Entrypoint discovery only reads the workspace. Resolving Yarn here
+        # starts Corepack even when the workspace has no installed packages.
         if self.install_root:
             candidate = self.install_root / "node_modules" / ".bin" / str(bin_name)
             if candidate.exists():
-                return TypeAdapter(HostBinPath).validate_python(candidate)
+                return _HOST_BIN_PATH_ADAPTER.validate_python(candidate)
         return None
 
     def default_version_handler(

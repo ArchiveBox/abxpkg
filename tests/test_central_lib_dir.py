@@ -8,6 +8,10 @@ actually invoke abxpkg from their own process.
 
 from __future__ import annotations
 
+from .conftest import (
+    _run_with_lib_dir,
+)
+
 import json
 import os
 import subprocess
@@ -17,26 +21,6 @@ import textwrap
 from pathlib import Path
 
 import pytest
-
-
-def _run_with_lib_dir(
-    lib_dir_value: str,
-    script: str,
-    *,
-    extra_env: dict[str, str] | None = None,
-    cwd: Path | str | None = None,
-) -> subprocess.CompletedProcess[str]:
-    env = os.environ.copy()
-    env["ABXPKG_LIB_DIR"] = lib_dir_value
-    if extra_env:
-        env.update(extra_env)
-    return subprocess.run(
-        [sys.executable, "-c", script],
-        capture_output=True,
-        text=True,
-        env=env,
-        cwd=str(cwd) if cwd is not None else None,
-    )
 
 
 class TestAbxPkgLibDir:
@@ -62,6 +46,64 @@ class TestAbxPkgLibDir:
         )
         assert proc.returncode == 0, proc.stderr
         assert proc.stdout.strip() == "None"
+
+    @pytest.mark.parametrize(
+        "xdg_config_home",
+        [None, "", "relative", "/tmp/abxpkg config"],
+    )
+    @pytest.mark.parametrize("home", [None, "", "/tmp/abxpkg home"])
+    def test_default_lib_dir_matches_platformdirs_in_cli(self, xdg_config_home, home):
+        env = dict(os.environ)
+        if home is None:
+            env.pop("HOME", None)
+        else:
+            env["HOME"] = home
+        env["XDG_DATA_HOME"] = "/tmp/abxpkg-data"
+        env["XDG_CACHE_HOME"] = xdg_config_home or ""
+        if xdg_config_home is None:
+            env.pop("XDG_CONFIG_HOME", None)
+        else:
+            env["XDG_CONFIG_HOME"] = xdg_config_home
+        proc = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                textwrap.dedent(
+                    """
+                    import json, os, sys
+                    from abxpkg.cli import _resolve_lib_dir
+
+                    os.environ.pop("ABXPKG_LIB_DIR", None)
+                    resolved = _resolve_lib_dir(None)
+                    imported = sorted(sys.modules)
+                    from abxpkg.config import default_abxpkg_lib_dir, user_cache_path
+                    library = default_abxpkg_lib_dir()
+                    cache = user_cache_path("pip", "abxpkg")
+                    from platformdirs import user_config_path, user_cache_path as reference_cache_path
+                    payload = {
+                        "library": str(library),
+                        "library_expected": str(user_config_path("abx") / "lib"),
+                        "cache": str(cache),
+                        "cache_expected": str(reference_cache_path("pip", "abxpkg")),
+                        "imported": imported,
+                        "expected": str((user_config_path("abx") / "lib").expanduser().resolve()),
+                        "cli": str(resolved),
+                    }
+                    print(json.dumps(payload))
+                    """,
+                ),
+            ],
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+        assert proc.returncode == 0, proc.stderr
+        payload = json.loads(proc.stdout.strip().splitlines()[-1])
+        assert payload["cli"] == payload["expected"]
+        assert payload["library"] == payload["library_expected"]
+        assert payload["cache"] == payload["cache_expected"]
+        assert "platformdirs" not in payload["imported"]
+        assert "pathlib" not in payload["imported"]
 
     @pytest.mark.parametrize(
         "lib_dir_value",
@@ -113,6 +155,58 @@ class TestAbxPkgLibDir:
             assert Path(field_value) == resolved_lib_dir / provider_name, (
                 f"{provider_name}: expected {resolved_lib_dir / provider_name}, got {field_value}"
             )
+
+    def test_provider_cache_dirs_derive_from_abxpkg_lib_dir(self, tmp_path):
+        lib_dir = tmp_path / "lib"
+        script = textwrap.dedent(
+            """
+            import json
+            from abxpkg import (
+                BunProvider, DenoProvider, NpmProvider, PipProvider,
+                PnpmProvider, UvProvider, YarnProvider,
+            )
+
+            providers = (
+                BunProvider(), DenoProvider(), NpmProvider(), PipProvider(),
+                PnpmProvider(), UvProvider(), YarnProvider(),
+            )
+            print(json.dumps({
+                provider.name: str(provider.cache_dir)
+                for provider in providers
+            }))
+            """,
+        )
+
+        proc = _run_with_lib_dir(str(lib_dir), script)
+        assert proc.returncode == 0, proc.stderr
+        payload = json.loads(proc.stdout.strip().splitlines()[-1])
+        resolved_lib_dir = lib_dir.resolve()
+
+        for provider_name in ("bun", "npm", "pip", "pnpm", "uv", "yarn"):
+            assert (
+                Path(payload[provider_name])
+                == resolved_lib_dir / "cache" / provider_name
+            )
+        assert Path(payload["deno"]) == resolved_lib_dir / "deno" / ".cache"
+
+    def test_per_provider_cache_env_var_overrides_abxpkg_lib_dir(self, tmp_path):
+        lib_dir = tmp_path / "lib"
+        pnpm_cache = tmp_path / "custom-pnpm-cache"
+        script = textwrap.dedent(
+            """
+            from abxpkg import PnpmProvider
+
+            print(PnpmProvider().cache_dir)
+            """,
+        )
+
+        proc = _run_with_lib_dir(
+            str(lib_dir),
+            script,
+            extra_env={"ABXPKG_PNPM_CACHE_DIR": str(pnpm_cache)},
+        )
+        assert proc.returncode == 0, proc.stderr
+        assert Path(proc.stdout.strip().splitlines()[-1]) == pnpm_cache.resolve()
 
     def test_explicit_install_root_kwarg_overrides_env_var(self, tmp_path):
         explicit_root = tmp_path / "explicit-override"
@@ -234,17 +328,7 @@ class TestAbxPkgLibDir:
         assert Path(payload["npm"]) == explicit_npm.resolve()
         assert payload["pip"] is None
 
-    def test_real_installs_land_under_abxpkg_lib_dir(self, test_machine):
-        test_machine.require_tool("node")
-        test_machine.require_tool("npm")
-        test_machine.require_tool("uv")
-        test_machine.require_tool("pnpm")
-        test_machine.require_tool("yarn")
-        test_machine.require_tool("bun")
-        test_machine.require_tool("deno")
-        test_machine.require_tool("cargo")
-        test_machine.require_tool("gem")
-
+    def test_real_installs_land_under_abxpkg_lib_dir(self):
         with tempfile.TemporaryDirectory() as tmp_dir:
             lib_dir = Path(tmp_dir) / "abx-lib"
             script = textwrap.dedent(
@@ -260,31 +344,31 @@ class TestAbxPkgLibDir:
                 _lib = os.environ.get("ABXPKG_LIB_DIR", "").strip()
                 results = {"lib_dir": str(Path(_lib).expanduser().resolve()) if _lib else "None"}
 
-                pip = PipProvider(postinstall_scripts=True, min_release_age=0)
+                pip = PipProvider(postinstall_scripts=True, min_release_age=3)
                 results["pip"] = str(pip.install_root)
                 pip.install("cowsay")
 
-                uv = UvProvider(postinstall_scripts=True, min_release_age=0)
+                uv = UvProvider(postinstall_scripts=True, min_release_age=3)
                 results["uv"] = str(uv.install_root)
                 uv.install("cowsay")
 
-                npm = NpmProvider(postinstall_scripts=True, min_release_age=0)
+                npm = NpmProvider(postinstall_scripts=True, min_release_age=3)
                 results["npm"] = str(npm.install_root)
                 npm.install("cowsay")
 
-                pnpm = PnpmProvider(postinstall_scripts=True, min_release_age=0)
+                pnpm = PnpmProvider(postinstall_scripts=True, min_release_age=3)
                 results["pnpm"] = str(pnpm.install_root)
                 pnpm.install("cowsay")
 
-                yarn = YarnProvider(postinstall_scripts=True, min_release_age=0)
+                yarn = YarnProvider(postinstall_scripts=True, min_release_age=3)
                 results["yarn"] = str(yarn.install_root)
                 yarn.install("cowsay")
 
-                bun = BunProvider(postinstall_scripts=True, min_release_age=0)
+                bun = BunProvider(postinstall_scripts=True, min_release_age=3)
                 results["bun"] = str(bun.install_root)
                 bun.install("cowsay")
 
-                deno = DenoProvider(postinstall_scripts=True, min_release_age=0)
+                deno = DenoProvider(postinstall_scripts=True, min_release_age=3)
                 results["deno"] = str(deno.install_root)
                 deno.install("cowsay")
 
