@@ -846,13 +846,22 @@ def _cached_records(
     install_roots: dict[str, str] | None = None,
     *,
     require_executable: bool = True,
+    base_env: Mapping[str, str] | None = None,
 ):
     requested_path = os.path.expanduser(os.fspath(binary_name))
     requested_abspath = (
         os.path.abspath(requested_path) if os.path.isabs(requested_path) else None
     )
+    env = os.environ if base_env is None else base_env
     for provider_name in provider_names:
-        default_root = os.path.join(lib_dir, provider_name)
+        # Providers store plans under their configured install root. ArchiveBox
+        # sets a writable ABXPKG_ENV_ROOT alongside its image library. Looking
+        # only in the image made every hook repeat cold dependency resolution.
+        # A relative override depends on the child cwd, so leave it to discovery.
+        root = env.get(f"ABXPKG_{provider_name.upper()}_ROOT", "").strip()
+        default_root = root or os.path.join(lib_dir, provider_name)
+        if root and not os.path.isabs(root):
+            default_root = ""
         provider_roots = dict.fromkeys(
             filter(None, ((install_roots or {}).get(provider_name), default_root)),
         )
@@ -1134,6 +1143,7 @@ def _load_cached_request_projection(
             str(request["name"]),
             install_roots,
             require_executable=False,
+            base_env=current_env,
         ):
             raw_projections = record.get("request_exec_projections")
             projection_key = request_key

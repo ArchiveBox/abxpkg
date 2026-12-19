@@ -4980,7 +4980,8 @@ def test_script_plans_drop_removed_homes_but_keep_live_ones(tmp_path):
         previous = current
 
 
-def test_resolve_script_exec_matches_warm_wrapper_exec(tmp_path):
+@pytest.mark.parametrize("custom_root", [False, True])
+def test_resolve_script_exec_matches_warm_wrapper_exec(tmp_path, custom_root):
     lib = tmp_path / "lib"
     node = shutil.which("node")
     assert node is not None
@@ -4994,6 +4995,10 @@ def test_resolve_script_exec_matches_warm_wrapper_exec(tmp_path):
         key: value for key, value in os.environ.items() if not key.startswith("ABXPKG_")
     }
     env["ABXPKG_LIB_DIR"] = str(lib)
+    # ArchiveBox images keep the writable env provider separate from the
+    # installed binary library. The wrapper and caller must read the same plan.
+    if custom_root:
+        env["ABXPKG_ENV_ROOT"] = str(tmp_path / "runtime" / "env")
     env["PATH"] = os.pathsep.join(
         (str(_abxpkg_executable().parent), str(Path(node).parent), os.defpath),
     )
@@ -5016,9 +5021,28 @@ def test_resolve_script_exec_matches_warm_wrapper_exec(tmp_path):
         assert result.returncode == 0, result.stderr
         return result
 
-    run_wrapper()  # cold: the wrapper resolves and records its plan
-    wrapped = run_wrapper()  # warm: the wrapper's own cached exec
+    env["PYTHONPROFILEIMPORTTIME"] = "1"
+    cold = run_wrapper()
+    assert "pydantic" in cold.stderr
+    wrapped = run_wrapper()
+    assert "pydantic" not in wrapped.stderr
+    assert "rich_click" not in wrapped.stderr
 
+    if custom_root:
+        root = Path(env["ABXPKG_ENV_ROOT"])
+        assert any(
+            record.get("script_exec_plans")
+            for record in load_derived_cache(root / "derived.env").values()
+        )
+        assert (
+            cli_module.resolve_script_exec(
+                str(script),
+                args,
+                env={**env, "ABXPKG_ENV_ROOT": str(tmp_path / "other")},
+                cwd=str(cwd),
+            )
+            is None
+        )
     target = cli_module.resolve_script_exec(str(script), args, env=env, cwd=str(cwd))
     assert target is not None
     exec_abspath, exec_argv, exec_env = target

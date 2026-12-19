@@ -618,10 +618,12 @@ def _cached_records(
     lib_dir: str | os.PathLike[str],
     provider_names: list[str],
     binary_name: str,
+    *,
+    base_env: Mapping[str, str] | None = None,
 ):
     from .config import _cached_records as records
 
-    yield from records(lib_dir, provider_names, binary_name)
+    yield from records(lib_dir, provider_names, binary_name, base_env=base_env)
 
 
 def _cached_script_requests_target(
@@ -974,6 +976,7 @@ def _cached_script_target(
         lib_dir,
         list(package.ALL_PROVIDER_NAMES),
         binary_name,
+        base_env=env,
     ):
         raw_plans = record.get("script_exec_plans")
         if not isinstance(raw_plans, dict):
