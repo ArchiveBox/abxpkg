@@ -1290,6 +1290,35 @@ print(json.dumps({'first': first, 'commands': commands}))
         assert result.returncode == 0, result.stderr
         assert (result.stdout + result.stderr).strip()
 
+    def test_env_only_executes_pnpm_launcher_from_separate_install_root(
+        self,
+        tmp_path,
+    ):
+        # Docker installs dependencies under /opt and rebuilds env/bin on
+        # tmpfs. A PATH-only lookup there has no package provider registered.
+        name = "readability-extractor"
+        pnpm = PnpmProvider(
+            install_root=tmp_path / "lib" / "pnpm" / "packages" / "readability",
+            min_release_age=0,
+        ).get_provider_with_overrides(
+            overrides={name: {"install_args": [f"{name}@0.0.16"]}},
+        )
+        installed = pnpm.install(name)
+        assert installed and installed.loaded_abspath and pnpm.bin_dir
+        root = tmp_path / "tmp" / "env"
+        for _ in range(2):
+            provider = EnvProvider(install_root=root, PATH=str(pnpm.bin_dir))
+            loaded = provider.load(name)
+            assert loaded and loaded.loaded_abspath == root / "bin" / name
+            result = subprocess.run(
+                [str(loaded.loaded_abspath), "--version"],
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            assert result.returncode == 0, result.stderr
+            assert "0.0.16" in result.stdout + result.stderr
+
     def test_revalidating_projection_preserves_managed_provider_runtime(
         self,
         tmp_path,

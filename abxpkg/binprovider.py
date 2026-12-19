@@ -4894,6 +4894,15 @@ class EnvProvider(BinProvider):
             if provider_target is not None:
                 target = provider_target
                 break
+        else:
+            # A PATH-only lookup can find a pnpm launcher outside the env
+            # root (e.g. an image install with env/bin on tmpfs). Its shell
+            # script uses $0 to find the package. Link the verified executable
+            # without adding an unrelated provider to the host runtime.
+            if source_path.parent.parts[-2:] == ("node_modules", ".bin"):
+                from .binprovider_pnpm import PnpmProvider
+
+                target = PnpmProvider.host_projection_target(source_path) or source_path
 
         link_name = Path(str(bin_name)).name
         if not link_name or link_name in {".", ".."} or "/" in str(bin_name):
