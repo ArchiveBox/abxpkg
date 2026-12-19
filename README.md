@@ -952,7 +952,7 @@ PATH = ""                            # prepends cargo_root/bin and cargo_home/bi
 cargo_root = None                    # set this for hermetic installs
 ```
 
-- Install root: set `install_root=Path(...)` (or the alias `cargo_root=Path(...)`) for isolated installs under `<install_root>/bin`; otherwise installs go through `cargo_home`.
+- Install root: set `install_root=Path(...)` (or the alias `cargo_root=Path(...)`) for isolated installs under `<install_root>/bin`; otherwise the provider checks `ABXPKG_CARGO_ROOT`, then `ABXPKG_LIB_DIR/cargo`, then `cargo_home`.
 - Auto-switching: none.
 - `dry_run`: shared behavior.
 - Security: `min_release_age` and `postinstall_scripts=False` are unsupported and are ignored with a warning if explicitly requested.
@@ -1117,7 +1117,7 @@ Source: [`abxpkg/binprovider_pyinfra.py`](./abxpkg/binprovider_pyinfra.py) • T
 INSTALLER_BIN = "pyinfra"
 PATH = os.environ.get("PATH", DEFAULT_PATH)
 # installer_module defaults to "auto" (operations.brew.packages on macOS, operations.server.packages on Linux)
-# installer_kwargs defaults to {}
+# installer_extra_kwargs defaults to {} for install, {"latest": True} for update, and {"present": False} for uninstall.
 ```
 
 - Install root: **no hermetic prefix support**. It delegates to host package managers through pyinfra operations.

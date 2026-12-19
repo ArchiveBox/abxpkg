@@ -291,9 +291,6 @@ class PyinfraProvider(BinProvider):
         timeout: int | None = None,
     ) -> str:
         install_args = install_args or self.get_install_args(bin_name)
-        pyinfra_abspath = self.INSTALLER_BINARY(no_cache=no_cache).loaded_abspath
-        assert pyinfra_abspath
-
         if self.dry_run:
             logger.info(
                 "DRY RUN (%s): pyinfra install %s",
@@ -301,6 +298,9 @@ class PyinfraProvider(BinProvider):
                 " ".join(install_args),
             )
             return f"DRY RUN: would install {install_args} via pyinfra"
+
+        pyinfra_abspath = self.INSTALLER_BINARY(no_cache=no_cache).loaded_abspath
+        assert pyinfra_abspath
 
         return pyinfra_package_install(
             pkg_names=install_args,
@@ -322,9 +322,6 @@ class PyinfraProvider(BinProvider):
         timeout: int | None = None,
     ) -> str:
         install_args = install_args or self.get_install_args(bin_name)
-        pyinfra_abspath = self.INSTALLER_BINARY(no_cache=no_cache).loaded_abspath
-        assert pyinfra_abspath
-
         if self.dry_run:
             logger.info(
                 "DRY RUN (%s): pyinfra update %s",
@@ -332,6 +329,9 @@ class PyinfraProvider(BinProvider):
                 " ".join(install_args),
             )
             return f"DRY RUN: would update {install_args} via pyinfra"
+
+        pyinfra_abspath = self.INSTALLER_BINARY(no_cache=no_cache).loaded_abspath
+        assert pyinfra_abspath
 
         return pyinfra_package_install(
             pkg_names=install_args,
@@ -355,9 +355,6 @@ class PyinfraProvider(BinProvider):
         timeout: int | None = None,
     ) -> bool:
         install_args = install_args or self.get_install_args(bin_name)
-        pyinfra_abspath = self.INSTALLER_BINARY(no_cache=no_cache).loaded_abspath
-        assert pyinfra_abspath
-
         if self.dry_run:
             logger.info(
                 "DRY RUN (%s): pyinfra uninstall %s",
@@ -365,6 +362,9 @@ class PyinfraProvider(BinProvider):
                 " ".join(install_args),
             )
             return True
+
+        pyinfra_abspath = self.INSTALLER_BINARY(no_cache=no_cache).loaded_abspath
+        assert pyinfra_abspath
 
         pyinfra_package_install(
             pkg_names=install_args,

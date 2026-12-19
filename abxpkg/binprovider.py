@@ -2000,6 +2000,28 @@ class BinProvider(BaseModel):
                 min_release_age=min_release_age,
                 min_version=min_version,
             )
+        install_handler = self._get_handler_for_action(
+            bin_name=bin_name,
+            handler_type="install",
+        )
+        if (
+            getattr(
+                getattr(install_handler, "__func__", install_handler),
+                "__name__",
+                "",
+            )
+            == "install_noop"
+        ):
+            result = self.load(bin_name=bin_name, quiet=quiet, no_cache=no_cache)
+            if result is not None:
+                self._assert_min_version_satisfied(
+                    bin_name=bin_name,
+                    action="install",
+                    loaded_version=result.loaded_version,
+                    min_version=min_version,
+                )
+            return result
+
         # Provider setup and handlers can mutate files without calling exec().
         if self.dry_run:
             logger.info("DRY RUN (%s): install %s", self.name, bin_name)
@@ -2081,28 +2103,6 @@ class BinProvider(BaseModel):
                 )
             if installed:
                 return installed
-
-        install_handler = self._get_handler_for_action(
-            bin_name=bin_name,
-            handler_type="install",
-        )
-        if (
-            getattr(
-                getattr(install_handler, "__func__", install_handler),
-                "__name__",
-                "",
-            )
-            == "install_noop"
-        ):
-            result = self.load(bin_name=bin_name, quiet=quiet, no_cache=no_cache)
-            if result is not None:
-                self._assert_min_version_satisfied(
-                    bin_name=bin_name,
-                    action="install",
-                    loaded_version=result.loaded_version,
-                    min_version=min_version,
-                )
-            return result
 
         install_args = self.get_install_args(bin_name, quiet=quiet, no_cache=no_cache)
         self.setup(
@@ -2213,6 +2213,16 @@ class BinProvider(BaseModel):
                 min_release_age=min_release_age,
                 min_version=min_version,
             )
+        update_handler = self._get_handler_for_action(
+            bin_name=bin_name,
+            handler_type="update",
+        )
+        if (
+            getattr(getattr(update_handler, "__func__", update_handler), "__name__", "")
+            == "update_noop"
+        ):
+            return None
+
         # Provider setup and handlers can mutate files without calling exec().
         if self.dry_run:
             logger.info("DRY RUN (%s): update %s", self.name, bin_name)
@@ -2271,16 +2281,6 @@ class BinProvider(BaseModel):
                 self.name,
             )
             postinstall_scripts = True
-
-        update_handler = self._get_handler_for_action(
-            bin_name=bin_name,
-            handler_type="update",
-        )
-        if (
-            getattr(getattr(update_handler, "__func__", update_handler), "__name__", "")
-            == "update_noop"
-        ):
-            return None
 
         self.setup(
             postinstall_scripts=postinstall_scripts,
@@ -2357,6 +2357,11 @@ class BinProvider(BaseModel):
             )
         # Provider setup and handlers can mutate files without calling exec().
         if self.dry_run:
+            # Resolve the file without probing its version or invalidating an
+            # existing install record. Binary.uninstall uses False to try the next provider.
+            search_path = str(self.bin_dir) if self.bin_dir is not None else self.PATH
+            if not search_path or not bin_abspath(bin_name, PATH=search_path):
+                return False
             logger.info("DRY RUN (%s): uninstall %s", self.name, bin_name)
             return True
 
@@ -2453,11 +2458,15 @@ class BinProvider(BaseModel):
                 )
                 or UNKNOWN_SHA256
             )
-            cache_write_result = self.write_cached_binary(
-                bin_name,
-                installed_abspath,
-                loaded_version,
-                loaded_sha256,
+            cache_write_result = (
+                None
+                if self.dry_run
+                else self.write_cached_binary(
+                    bin_name,
+                    installed_abspath,
+                    loaded_version,
+                    loaded_sha256,
+                )
             )
             if cache_write_result is None:
                 resolved_path = (
@@ -2529,7 +2538,8 @@ class EnvProvider(BinProvider):
         if self.bin_dir is None and self.install_root is not None:
             self.bin_dir = self.install_root / "bin"
         if self.bin_dir is not None:
-            self.bin_dir.mkdir(parents=True, exist_ok=True)
+            if not self.dry_run:
+                self.bin_dir.mkdir(parents=True, exist_ok=True)
             self.PATH = self._merge_PATH(
                 self.bin_dir,
                 PATH=self.PATH,
@@ -2615,7 +2625,7 @@ class EnvProvider(BinProvider):
         ):
             return TypeAdapter(HostBinPath).validate_python(source_path)
         target = source_path
-        if self.bin_dir is None:
+        if self.bin_dir is None or self.dry_run:
             return TypeAdapter(HostBinPath).validate_python(target)
 
         link_name = Path(str(bin_name)).name
