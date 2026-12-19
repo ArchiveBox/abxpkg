@@ -307,9 +307,9 @@ class PnpmProvider(BinProvider):
         min_release_age = 7.0 if min_release_age is None else min_release_age
         install_args = install_args or self.get_install_args(bin_name)
         if min_version:
-            # Windows ``pnpm.cmd`` routes through cmd.exe which eats ``>``
-            # as a redirect; use ``^X.Y.Z`` range instead.
-            version_spec = f"^{min_version}" if IS_WINDOWS else f">={min_version}"
+            # A space after the comparator makes subprocess quote the
+            # argument for cmd.exe while retaining an unbounded npm range.
+            version_spec = f">= {min_version}" if IS_WINDOWS else f">={min_version}"
             install_args = [
                 f"{arg}@{version_spec}"
                 if arg
@@ -373,8 +373,9 @@ class PnpmProvider(BinProvider):
         min_release_age = 7.0 if min_release_age is None else min_release_age
         install_args = install_args or self.get_install_args(bin_name)
         if min_version:
-            # Same cmd.exe redirect-metachar workaround as install.
-            version_spec = f"^{min_version}" if IS_WINDOWS else f">={min_version}"
+            # A space after the comparator makes subprocess quote the
+            # argument for cmd.exe while retaining an unbounded npm range.
+            version_spec = f">= {min_version}" if IS_WINDOWS else f">={min_version}"
             install_args = [
                 f"{arg}@{version_spec}"
                 if arg

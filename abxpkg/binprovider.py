@@ -2383,13 +2383,21 @@ class BinProvider(BaseModel):
         # shim we wrote into ``bin_dir`` for this binary. Symlinks on Unix
         # become dangling when their target gets uninstalled; hardlinks
         # and copies on Windows survive the provider's cleanup and would
-        # make ``get_abspath`` keep returning the stale shim. The shim
-        # name varies by OS extension (``bin_name``, ``bin_name.exe``,
-        # ``bin_name.cmd``, ``bin_name.bat``), so glob all variants.
+        # make get_abspath return stale paths. Only remove the exact
+        # managed file resolved before uninstall, preserving other foo.* files.
         if uninstall_result is not False and self.bin_dir is not None:
-            bin_dir = self.bin_dir
-            shim_name = Path(str(bin_name)).name
-            for candidate in (bin_dir / shim_name, *bin_dir.glob(f"{shim_name}.*")):
+            candidate = loaded_binary.loaded_abspath
+            if (
+                candidate
+                and candidate.parent == self.bin_dir
+                and os.path.normcase(candidate.name)
+                in {
+                    os.path.normcase(Path(str(bin_name)).name + suffix)
+                    for suffix in (
+                        ("", ".exe", ".com", ".cmd", ".bat") if IS_WINDOWS else ("",)
+                    )
+                }
+            ):
                 try:
                     candidate.unlink(missing_ok=True)
                 except OSError:

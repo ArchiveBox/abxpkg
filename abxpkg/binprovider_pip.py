@@ -35,6 +35,7 @@ from .binprovider import (
 )
 from .logging import format_subprocess_output
 from .windows_compat import (
+    IS_WINDOWS,
     VENV_BIN_SUBDIR,
     VENV_PIP_BIN,
     VENV_PYTHON_BIN,
@@ -156,6 +157,8 @@ class PipProvider(BinProvider):
                 *(
                     str(scripts_dir_from_site_packages(Path(sitepackage_dir)))
                     for sitepackage_dir in site.getsitepackages()
+                    if not IS_WINDOWS
+                    or Path(sitepackage_dir).name.lower() == "site-packages"
                 ),
                 str(scripts_dir_from_site_packages(Path(site.getusersitepackages()))),
                 sysconfig.get_path("scripts"),

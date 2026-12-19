@@ -15,7 +15,7 @@ const net = require('net');
 const { exec, spawn } = require('child_process');
 const { promisify } = require('util');
 const { Readable } = require('stream');
-const { finished } = require('stream/promises');
+const { finished, pipeline } = require('stream/promises');
 
 const execAsync = promisify(exec);
 
@@ -1356,46 +1356,69 @@ async function installExtension(extension, options = {}) {
     // it already has.
     await fs.promises.mkdir(extension.unpacked_path, { recursive: true });
 
-    // Locate the local-file header magic (``PK\x03\x04``) that starts
-    // the real ZIP payload and write that suffix to a sibling ``.zip``.
-    let zipPath = extension.crx_path;
+    // CRX2 stores separate key and signature lengths. CRX3 has one
+    // protobuf header length. ZIP magic can also occur inside either header.
+    let temporaryDir;
     try {
-        const raw = await fs.promises.readFile(extension.crx_path);
-        const pkIdx = raw.indexOf(Buffer.from([0x50, 0x4b, 0x03, 0x04]));
-        if (pkIdx > 0) {
-            zipPath = `${extension.crx_path}.zip`;
-            await fs.promises.writeFile(zipPath, raw.subarray(pkIdx));
+        let zipPath = extension.crx_path;
+        const file = await fs.promises.open(extension.crx_path, 'r');
+        let offset = 0;
+        try {
+            const header = Buffer.alloc(16);
+            const { bytesRead } = await file.read(header, 0, header.length, 0);
+            if (header.toString('ascii', 0, 4) === 'Cr24') {
+                if (bytesRead < 16) throw new Error('Truncated CRX header');
+                const version = header.readUInt32LE(4);
+                if (version === 2) offset = 16 + header.readUInt32LE(8) + header.readUInt32LE(12);
+                else if (version === 3) offset = 12 + header.readUInt32LE(8);
+                else throw new Error(`Unsupported CRX version ${version}`);
+                if (offset >= (await file.stat()).size) throw new Error('Missing CRX payload');
+            }
+        } finally {
+            await file.close();
         }
-    } catch (stripErr) {
-        console.warn(`[⚠️] Failed to strip CRX header from ${extension.crx_path}:`, stripErr.message);
-    }
+        if (offset) {
+            temporaryDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'abxpkg-'));
+            const stripped = path.join(temporaryDir, 'extension.zip');
+            await pipeline(
+                fs.createReadStream(extension.crx_path, { start: offset }),
+                fs.createWriteStream(stripped),
+            );
+            zipPath = stripped;
+        }
 
-    // Pick a platform-appropriate extractor. ``tar -xf`` is present on
-    // Windows 10 1803+ and every mainstream *nix distro and handles
-    // plain ZIP transparently; POSIX ``unzip`` stays as the default
-    // elsewhere so we don't regress hosts that already work.
-    const unzipCmd = process.platform === 'win32'
-        ? `tar -xf "${zipPath}" -C "${extension.unpacked_path}"`
-        : `/usr/bin/unzip -q -o "${zipPath}" -d "${extension.unpacked_path}"`;
-    try {
-        await execAsync(unzipCmd);
-    } catch (err1) {
-        // Extractors may return non-zero even on success due to CRX
-        // header warnings, check if the manifest landed anyway.
-        if (!fs.existsSync(manifest_path)) {
-            if (unzip) {
-                // Fallback to unzipper library
-                try {
-                    await unzip(zipPath, extension.unpacked_path);
-                } catch (err2) {
-                    console.error(`[❌] Failed to unzip ${extension.crx_path}:`, err2.message);
+        // Pick a platform-appropriate extractor. ``tar -xf`` is present on
+        // Windows 10 1803+ and every mainstream *nix distro and handles
+        // plain ZIP transparently; POSIX ``unzip`` stays as the default
+        // elsewhere so we don't regress hosts that already work.
+        const unzipCmd = process.platform === 'win32'
+            ? `tar -xf "${zipPath}" -C "${extension.unpacked_path}"`
+            : `/usr/bin/unzip -q -o "${zipPath}" -d "${extension.unpacked_path}"`;
+        try {
+            await execAsync(unzipCmd);
+        } catch (err1) {
+            // Extractors may return non-zero even on success due to CRX
+            // header warnings, check if the manifest landed anyway.
+            if (!fs.existsSync(manifest_path)) {
+                if (unzip) {
+                    // Fallback to unzipper library
+                    try {
+                        await unzip(zipPath, extension.unpacked_path);
+                    } catch (err2) {
+                        console.error(`[❌] Failed to unzip ${extension.crx_path}:`, err2.message);
+                        return false;
+                    }
+                } else {
+                    console.error(`[❌] Failed to unzip ${extension.crx_path}:`, err1.message);
                     return false;
                 }
-            } else {
-                console.error(`[❌] Failed to unzip ${extension.crx_path}:`, err1.message);
-                return false;
             }
         }
+    } catch (error) {
+        console.error(`[❌] Failed to unpack ${extension.crx_path}:`, error.message);
+        return false;
+    } finally {
+        if (temporaryDir) await fs.promises.rm(temporaryDir, { recursive: true, force: true });
     }
 
     if (!fs.existsSync(manifest_path)) {

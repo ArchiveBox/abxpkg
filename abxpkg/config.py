@@ -42,6 +42,16 @@ def apply_exec_env(
 
     sep = os.pathsep
     for key, value in exec_env.items():
+        # Existing manifests also use colon sentinels on Windows. A bare
+        # drive designator such as C: is a path, not a prepend operation.
+        if sep != ":" and value.startswith(":"):
+            value = sep + value[1:]
+        elif (
+            sep != ":"
+            and value.endswith(":")
+            and not (len(value) == 2 and value[0].isalpha())
+        ):
+            value = value[:-1] + sep
         if value.startswith(sep):
             existing = env.get(key, "")
             env[key] = f"{existing}{value}" if existing else value[1:]

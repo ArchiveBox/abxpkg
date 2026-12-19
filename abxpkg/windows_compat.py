@@ -26,6 +26,7 @@ import platform
 import shutil
 import stat
 import subprocess
+import sys
 import tempfile
 from collections import namedtuple
 from pathlib import Path
@@ -84,6 +85,7 @@ def _windows_default_path() -> str:
         "LOCALAPPDATA",
         str(Path.home() / "AppData" / "Local"),
     )
+    python_dir = f"Python{sys.version_info.major}{sys.version_info.minor}"
     user_profile = os.environ.get("USERPROFILE", str(Path.home()))
     return os.pathsep.join(
         [
@@ -97,8 +99,8 @@ def _windows_default_path() -> str:
             program_files,
             program_files_x86,
             rf"{local_app}\Microsoft\WindowsApps",
-            rf"{local_app}\Programs\Python\Python313",
-            rf"{local_app}\Programs\Python\Python313\Scripts",
+            rf"{local_app}\Programs\Python\{python_dir}",
+            rf"{local_app}\Programs\Python\{python_dir}\Scripts",
             rf"{user_profile}\scoop\shims",
             rf"{user_profile}\.cargo\bin",
         ],
@@ -241,13 +243,25 @@ def link_binary(source: Path, link_path: Path) -> Path:
     name (``python``, ``black`` …). Windows' ``shutil.which`` /
     ``PATHEXT`` resolution requires the shim to carry the real
     executable suffix (``.exe`` / ``.cmd`` / ``.bat``), so when the
-    requested ``link_path`` has no suffix we transparently append
+    requested ``link_path`` has no executable suffix we append
     ``source.suffix`` here. Every caller gets correct behavior without
     repeating the OS-specific logic.
     """
     source = Path(source).expanduser().absolute()
-    if IS_WINDOWS and source.suffix and not link_path.suffix:
-        link_path = link_path.with_name(link_path.name + source.suffix)
+    if IS_WINDOWS:
+        # Batch wrappers resolve siblings relative to their own location.
+        # Scoop launchers likewise need their adjacent .shim metadata.
+        suffix = source.suffix.lower()
+        if suffix in {".cmd", ".bat", ".ps1"} or (
+            suffix == ".exe" and source.with_suffix(".shim").is_file()
+        ):
+            return source
+        executable_suffixes = {".exe", ".com", ".cmd", ".bat", ".ps1"}
+        if (
+            suffix in executable_suffixes
+            and link_path.suffix.lower() not in executable_suffixes
+        ):
+            link_path = link_path.with_name(link_path.name + source.suffix)
 
     # Windows CPython locates ``pyvenv.cfg`` relative to the invoked
     # ``python.exe`` path and does NOT follow symlinks/hardlinks back to
@@ -303,19 +317,21 @@ def link_binary(source: Path, link_path: Path) -> Path:
     return source
 
 
-def chown_recursive(sudo_bin: str, path: Path, uid: int, gid: int) -> int:
-    """``sudo chown -R uid:gid path``; no-op returning 0 on Windows.
+def chown_recursive(
+    sudo_bin: str, path: Path, uid: int, gid: int
+) -> subprocess.CompletedProcess[str] | None:
+    """Return the sudo chown result, including stderr for failure logs.
 
     Only used by the ansible / pyinfra providers after a privileged
     install writes root-owned files into a user-writable temp dir.
     """
     if IS_WINDOWS or uid < 0 or gid < 0:
-        return 0
+        return None
     return subprocess.run(
         [sudo_bin, "-n", "chown", "-R", f"{uid}:{gid}", str(path)],
         capture_output=True,
         text=True,
-    ).returncode
+    )
 
 
 # -------------------------------------------------------------------------

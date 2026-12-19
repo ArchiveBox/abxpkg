@@ -552,7 +552,7 @@ def _console_for_stream(*, err: bool):
 def _force_utf8_stdio() -> None:
     """Reconfigure ``sys.stdout`` / ``sys.stderr`` to UTF-8 at CLI startup.
 
-    Windows console streams default to the ANSI code page (``cp1252``
+    Redirected Windows streams can use the ANSI code page (``cp1252``
     on US-English hosts), which can't encode the emoji / box-drawing
     characters abxpkg prints (``🌍``, ``📦``, ``—`` …). Without this,
     the first such character raises ``UnicodeEncodeError`` and the CLI

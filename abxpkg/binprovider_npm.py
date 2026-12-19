@@ -400,14 +400,9 @@ class NpmProvider(BinProvider):
         assert postinstall_scripts is not None
         install_args = install_args or self.get_install_args(bin_name)
         if min_version:
-            # Windows ``npm.cmd`` runs through ``cmd.exe`` which treats
-            # ``>`` / ``<`` as redirect metacharacters, so passing
-            # ``zx@>=8.8.0`` as an argv item gets shell-eaten to
-            # ``zx@`` (and cmd redirects stdout into a file called
-            # ``=8.8.0``). Use the equivalent ``^X.Y.Z`` npm range
-            # shorthand on Windows — same ``>=X.Y.Z, <X+1.0.0`` upgrade
-            # semantics, no ``>`` metacharacter.
-            version_spec = f"^{min_version}" if IS_WINDOWS else f">={min_version}"
+            # A space after the comparator makes subprocess quote the
+            # argument for cmd.exe while retaining an unbounded npm range.
+            version_spec = f">= {min_version}" if IS_WINDOWS else f">={min_version}"
             install_args = [
                 f"{arg}@{version_spec}"
                 if arg
@@ -471,14 +466,9 @@ class NpmProvider(BinProvider):
         assert postinstall_scripts is not None
         install_args = install_args or self.get_install_args(bin_name)
         if min_version:
-            # Windows ``npm.cmd`` runs through ``cmd.exe`` which treats
-            # ``>`` / ``<`` as redirect metacharacters, so passing
-            # ``zx@>=8.8.0`` as an argv item gets shell-eaten to
-            # ``zx@`` (and cmd redirects stdout into a file called
-            # ``=8.8.0``). Use the equivalent ``^X.Y.Z`` npm range
-            # shorthand on Windows — same ``>=X.Y.Z, <X+1.0.0`` upgrade
-            # semantics, no ``>`` metacharacter.
-            version_spec = f"^{min_version}" if IS_WINDOWS else f">={min_version}"
+            # A space after the comparator makes subprocess quote the
+            # argument for cmd.exe while retaining an unbounded npm range.
+            version_spec = f">= {min_version}" if IS_WINDOWS else f">={min_version}"
             install_args = [
                 f"{arg}@{version_spec}"
                 if arg

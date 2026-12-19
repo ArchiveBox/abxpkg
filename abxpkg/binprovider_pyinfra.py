@@ -187,18 +187,18 @@ def pyinfra_package_install(
             )
     finally:
         if not IS_WINDOWS and get_current_euid() != 0 and sudo_bin:
-            rc = chown_recursive(
+            chown = chown_recursive(
                 sudo_bin,
                 temp_dir,
                 get_current_euid(),
                 get_current_egid(),
             )
-            if rc != 0:
+            if chown is not None and chown.returncode != 0:
                 log_subprocess_output(
                     logger,
                     "pyinfra sudo chown",
-                    "",
-                    f"chown -R exited with status {rc}",
+                    chown.stdout,
+                    chown.stderr or f"chown -R exited with status {chown.returncode}",
                     level=py_logging.DEBUG,
                 )
         if temp_dir.exists():

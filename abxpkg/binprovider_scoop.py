@@ -53,13 +53,11 @@ class ScoopProvider(BinProvider):
 
     # Starts seeded with the known layout dirs so resolution works even
     # before setup_PATH() runs: abxpkg's managed ``bin/`` dir first, then
-    # scoop's native ``shims/`` (where its .ps1/.cmd wrappers live), then
-    # the raw ``apps/`` tree as a last-resort lookup for the actual exes.
+    # Scoop's native shims. Raw executables live under each app's current directory.
     PATH: PATHStr = os.pathsep.join(
         [
             str(DEFAULT_SCOOP_ROOT / "bin"),
             str(DEFAULT_SCOOP_ROOT / "shims"),
-            str(DEFAULT_SCOOP_ROOT / "apps"),
         ],
     )
 
@@ -97,7 +95,6 @@ class ScoopProvider(BinProvider):
             self.PATH = self._merge_PATH(
                 install_root / "bin",
                 install_root / "shims",
-                install_root / "apps",
                 PATH=self.PATH,
                 prepend=True,
             )
@@ -115,16 +112,7 @@ class ScoopProvider(BinProvider):
         no_cache: bool = False,
         **context,
     ) -> HostBinPath | None:
-        """Resolve a scoop-installed binary.
-
-        The base class only searches ``bin_dir`` when it's set, but scoop
-        drops its generated shims under ``<install_root>/shims/`` — not
-        ``<install_root>/bin/``. So we check the managed ``bin/`` dir
-        first for any previously linked shim, fall through to
-        ``self.PATH`` (which includes ``shims/`` + ``apps/``) to locate
-        scoop's own shim, then link the resolved path into ``bin_dir``
-        so subsequent lookups hit the managed ``bin/`` symlink directly.
-        """
+        """Look up managed binaries, then Scoop shims and raw app executables."""
         bin_name_str = str(bin_name)
         self.setup_PATH(no_cache=no_cache)
         abspath = None
@@ -132,6 +120,14 @@ class ScoopProvider(BinProvider):
             abspath = bin_abspath(bin_name_str, PATH=str(self.bin_dir))
         if not abspath:
             abspath = bin_abspath(bin_name_str, PATH=self.PATH)
+        if (
+            not abspath
+            and self.install_root
+            and Path(bin_name_str).name == bin_name_str
+            and bin_name_str not in {"", ".", ".."}
+        ):
+            current = self.install_root / "apps" / bin_name_str / "current"
+            abspath = bin_abspath(bin_name_str, PATH=str(current))
         if not abspath:
             return None
         link_name = Path(bin_name_str).name
