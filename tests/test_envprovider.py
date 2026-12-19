@@ -1538,3 +1538,19 @@ def test_env_requires_complete_node_library_set(
     assert result.stdout.strip() == "true"
     env.library_names = ("is-number", "is-odd")
     assert env.load("is-number") is None
+
+
+def test_dry_run_keeps_env_cache_and_does_not_publish_links(tmp_path):
+    provider = EnvProvider(install_root=tmp_path / "env")
+    loaded = provider.load("python3", no_cache=True)
+    assert loaded is not None
+    cache = provider.derived_env_path
+    assert cache and cache.is_file()
+    before = cache.read_bytes()
+    binary = Binary(name="python3", binproviders=[provider])
+    with pytest.raises(BinaryUninstallError):
+        binary.uninstall(dry_run=True)
+    assert cache.read_bytes() == before
+    assert provider.install("git", dry_run=True, no_cache=True)
+    assert not (tmp_path / "env/bin/git").exists()
+    assert cache.read_bytes() == before

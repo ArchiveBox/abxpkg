@@ -440,6 +440,9 @@ class AnsibleProvider(BinProvider):
         no_cache: bool = False,
         timeout: int | None = None,
     ) -> str:
+        if self.dry_run:
+            logger.info("DRY RUN (%s): install %s", self.name, bin_name)
+            return f"DRY RUN: would install {install_args or bin_name} via ansible"
         install_args = install_args or self.get_install_args(bin_name)
 
         ansible_playbook = self.INSTALLER_BINARY(
@@ -471,6 +474,9 @@ class AnsibleProvider(BinProvider):
         no_cache: bool = False,
         timeout: int | None = None,
     ) -> str:
+        if self.dry_run:
+            logger.info("DRY RUN (%s): update %s", self.name, bin_name)
+            return f"DRY RUN: would update {install_args or bin_name} via ansible"
         install_args = install_args or self.get_install_args(bin_name)
 
         ansible_playbook = self.INSTALLER_BINARY(
@@ -512,6 +518,9 @@ class AnsibleProvider(BinProvider):
         no_cache: bool = False,
         timeout: int | None = None,
     ) -> bool:
+        if self.dry_run:
+            logger.info("DRY RUN (%s): uninstall %s", self.name, bin_name)
+            return True
         install_args = install_args or self.get_install_args(bin_name)
 
         ansible_playbook = self.INSTALLER_BINARY(no_cache=no_cache).loaded_abspath

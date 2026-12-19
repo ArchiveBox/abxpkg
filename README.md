@@ -732,7 +732,7 @@ All abxpkg env vars are read once at import time and only apply when set. Explic
 
 | Variable | Default | Effect |
 | --- | --- | --- |
-| `ABXPKG_DRY_RUN` / `DRY_RUN` | `0` | Flips the shared `dry_run` default. `ABXPKG_DRY_RUN` wins if both are set. Provider subprocesses are logged and skipped, `install()` / `update()` return a placeholder, `uninstall()` returns `True`. |
+| `ABXPKG_DRY_RUN` / `DRY_RUN` | `0` | Flips the shared `dry_run` default. `ABXPKG_DRY_RUN` wins if both are set. Package changes are logged and skipped. A dry-run uninstall returns `False` for missing binaries. |
 | `ABXPKG_NO_CACHE` | `0` | Flips the shared `no_cache` default. When enabled, `install()` skips the initial `load()` check and forces a fresh install path, while `load()` / `update()` / `uninstall()` bypass cached probe results. |
 | `ABXPKG_DEBUG` | `0` | Enables DEBUG-level CLI logging on `stderr` for `abxpkg` / `abx`. The matching CLI flag is `--debug`. Default CLI logging level is `INFO`. |
 | `ABXPKG_INSTALL_TIMEOUT` | `120` | Seconds to wait for `install()` / `update()` / `uninstall()` handler subprocesses. |
@@ -808,7 +808,7 @@ version_timeout = 10                 # or ABXPKG_VERSION_TIMEOUT=10
 dry_run = False                      # or ABXPKG_DRY_RUN=1 / DRY_RUN=1
 ```
 
-- `dry_run`: use `provider.get_provider_with_overrides(dry_run=True)`, pass `dry_run=True` directly to `install()` / `update()` / `uninstall()`, or set `ABXPKG_DRY_RUN=1` / `DRY_RUN=1`. If both env vars are set, `ABXPKG_DRY_RUN` wins. Provider subprocesses are logged and skipped, `install()` / `update()` return a placeholder loaded binary, and `uninstall()` returns `True` without mutating the host.
+- `dry_run`: use `provider.get_provider_with_overrides(dry_run=True)`, pass `dry_run=True` directly to `install()` / `update()` / `uninstall()`, or set `ABXPKG_DRY_RUN=1` / `DRY_RUN=1`. If both env vars are set, `ABXPKG_DRY_RUN` wins. Package changes are logged and skipped. Install and update return placeholders for managed packages. Uninstall checks whether the binary exists without removing it.
 - `no_cache`: use `--no-cache` / `ABXPKG_NO_CACHE=1` on the CLI, or pass `no_cache=True` directly to `load()` / `install()` / `update()` / `uninstall()`. For `install()`, this skips the initial `load()` check and forces a fresh install path.
 - `install_timeout`: shared provider-level timeout used by `install()`, `update()`, and `uninstall()` handler execution paths. Can also be set with `ABXPKG_INSTALL_TIMEOUT`.
 - `version_timeout`: shared provider-level timeout used by version / metadata probes such as `--version`, `npm show`, `npm list`, `pip show`, `go version -m`, and brew lookups. Can also be set with `ABXPKG_VERSION_TIMEOUT`.
@@ -1096,7 +1096,7 @@ PATH = ""                            # prepends cargo_root/bin and cargo_home/bi
 cargo_root = None                    # set this for hermetic installs
 ```
 
-- Install root: set `install_root=Path(...)` or `cargo_root=Path(...)` for isolated installs under `<cargo_root>/bin`; otherwise installs go through `cargo_home`.
+- Install root: set `install_root=Path(...)` (or the alias `cargo_root=Path(...)`) for isolated installs under `<install_root>/bin`; otherwise the provider checks `ABXPKG_CARGO_ROOT`, then `ABXPKG_LIB_DIR/cargo`, then `cargo_home`.
 - Auto-switching: none.
 - `dry_run`: shared behavior.
 - Security: `min_release_age` and `postinstall_scripts=False` are unsupported and are ignored with a warning if explicitly requested.
@@ -1289,8 +1289,8 @@ from abxpkg.binprovider import DEFAULT_PATH
 
 INSTALLER_BIN = "pyinfra"
 PATH = os.environ.get("PATH", DEFAULT_PATH)
-pyinfra_installer_module = "auto"
-pyinfra_installer_kwargs = {}
+# installer_module defaults to "auto" (operations.brew.packages on macOS, operations.server.packages on Linux)
+# installer_extra_kwargs defaults to {} for install, {"latest": True} for update, and {"present": False} for uninstall.
 ```
 
 - Install root: **no hermetic prefix support**. It delegates to host package managers through pyinfra operations.
@@ -1314,8 +1314,8 @@ from abxpkg.binprovider_ansible import ANSIBLE_INSTALL_PLAYBOOK_TEMPLATE
 
 INSTALLER_BIN = "ansible"
 PATH = os.environ.get("PATH", DEFAULT_PATH)
-ansible_installer_module = "auto"
-ansible_playbook_template = ANSIBLE_INSTALL_PLAYBOOK_TEMPLATE
+installer_module = "auto"
+playbook_template = ANSIBLE_INSTALL_PLAYBOOK_TEMPLATE
 ```
 
 - Install root: **no hermetic prefix support**. It delegates to the host via `ansible-runner`.

@@ -376,6 +376,10 @@ class Binary(ShallowBinary):
             len(selected_providers) > 1
             and not no_cache
             and not dry_run
+            and not (
+                dry_run is None
+                and any(provider.dry_run for provider in selected_providers)
+            )
             and not self.overrides
             and not extra_overrides
             and binary_postinstall_scripts is None
@@ -647,14 +651,14 @@ class Binary(ShallowBinary):
         )
         uninstall_candidates: list[BinProvider] = []
         for binprovider in self._binprovider_order(binproviders):
-            if binprovider.prepare_uninstall(self.name):
+            if binprovider.prepare_uninstall(self.name, dry_run=dry_run):
                 continue
             uninstall_candidates.append(binprovider)
         if not uninstall_candidates:
             for binprovider in self.binproviders:
                 if binproviders and binprovider.name not in binproviders:
                     continue
-                if binprovider.prepare_uninstall(self.name):
+                if binprovider.prepare_uninstall(self.name, dry_run=dry_run):
                     continue
                 uninstall_candidates.append(binprovider)
 
