@@ -2000,6 +2000,21 @@ class BinProvider(BaseModel):
                 min_release_age=min_release_age,
                 min_version=min_version,
             )
+        # Provider setup and handlers can mutate files without calling exec().
+        if self.dry_run:
+            logger.info("DRY RUN (%s): install %s", self.name, bin_name)
+            return ShallowBinary.model_construct(
+                name=bin_name,
+                description=bin_name,
+                loaded_binprovider=self,
+                loaded_abspath=UNKNOWN_ABSPATH,
+                loaded_version=UNKNOWN_VERSION,
+                loaded_sha256=UNKNOWN_SHA256,
+                loaded_mtime=UNKNOWN_MTIME,
+                loaded_euid=UNKNOWN_EUID,
+                binproviders=[self],
+            )
+
         postinstall_scripts = (
             self.postinstall_scripts
             if postinstall_scripts is None
@@ -2125,19 +2140,6 @@ class BinProvider(BaseModel):
         finally:
             ACTIVE_EXEC_LOG_PREFIX.reset(exec_log_prefix_token)
 
-        if self.dry_run:
-            return ShallowBinary.model_construct(
-                name=bin_name,
-                description=bin_name,
-                loaded_binprovider=self,
-                loaded_abspath=UNKNOWN_ABSPATH,
-                loaded_version=UNKNOWN_VERSION,
-                loaded_sha256=UNKNOWN_SHA256,
-                loaded_mtime=UNKNOWN_MTIME,
-                loaded_euid=UNKNOWN_EUID,
-                binproviders=[self],
-            )
-
         self.invalidate_cache(bin_name)
 
         result = self.load(bin_name, quiet=True, no_cache=no_cache)
@@ -2211,6 +2213,21 @@ class BinProvider(BaseModel):
                 min_release_age=min_release_age,
                 min_version=min_version,
             )
+        # Provider setup and handlers can mutate files without calling exec().
+        if self.dry_run:
+            logger.info("DRY RUN (%s): update %s", self.name, bin_name)
+            return ShallowBinary.model_construct(
+                name=bin_name,
+                description=bin_name,
+                loaded_binprovider=self,
+                loaded_abspath=UNKNOWN_ABSPATH,
+                loaded_version=UNKNOWN_VERSION,
+                loaded_sha256=UNKNOWN_SHA256,
+                loaded_mtime=UNKNOWN_MTIME,
+                loaded_euid=UNKNOWN_EUID,
+                binproviders=[self],
+            )
+
         postinstall_scripts = (
             self.postinstall_scripts
             if postinstall_scripts is None
@@ -2300,19 +2317,6 @@ class BinProvider(BaseModel):
         finally:
             ACTIVE_EXEC_LOG_PREFIX.reset(exec_log_prefix_token)
 
-        if self.dry_run:
-            return ShallowBinary.model_construct(
-                name=bin_name,
-                description=bin_name,
-                loaded_binprovider=self,
-                loaded_abspath=UNKNOWN_ABSPATH,
-                loaded_version=UNKNOWN_VERSION,
-                loaded_sha256=UNKNOWN_SHA256,
-                loaded_mtime=UNKNOWN_MTIME,
-                loaded_euid=UNKNOWN_EUID,
-                binproviders=[self],
-            )
-
         self.invalidate_cache(bin_name)
 
         result = self.load(bin_name, quiet=True, no_cache=no_cache)
@@ -2351,6 +2355,11 @@ class BinProvider(BaseModel):
                 min_release_age=min_release_age,
                 min_version=min_version,
             )
+        # Provider setup and handlers can mutate files without calling exec().
+        if self.dry_run:
+            logger.info("DRY RUN (%s): uninstall %s", self.name, bin_name)
+            return True
+
         postinstall_scripts = (
             self.postinstall_scripts
             if postinstall_scripts is None
@@ -2406,9 +2415,6 @@ class BinProvider(BaseModel):
             ACTIVE_EXEC_LOG_PREFIX.reset(exec_log_prefix_token)
 
         self.invalidate_cache(bin_name)
-
-        if self.dry_run:
-            return True
 
         if uninstall_result is not False:
             logger.info("🗑️ Uninstalled %s via %s", bin_name, self.name)

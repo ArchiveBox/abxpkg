@@ -370,9 +370,6 @@ class AnsibleProvider(BinProvider):
     ) -> str:
         install_args = install_args or self.get_install_args(bin_name)
 
-        ansible_playbook = self.INSTALLER_BINARY(no_cache=no_cache).loaded_abspath
-        assert ansible_playbook
-
         if self.dry_run:
             logger.info(
                 "DRY RUN (%s): ansible-playbook install %s",
@@ -380,6 +377,9 @@ class AnsibleProvider(BinProvider):
                 " ".join(install_args),
             )
             return f"DRY RUN: would install {install_args} via ansible"
+
+        ansible_playbook = self.INSTALLER_BINARY(no_cache=no_cache).loaded_abspath
+        assert ansible_playbook
 
         module_extra_kwargs = self.get_ansible_module_extra_kwargs()
 
@@ -406,9 +406,6 @@ class AnsibleProvider(BinProvider):
     ) -> str:
         install_args = install_args or self.get_install_args(bin_name)
 
-        ansible_playbook = self.INSTALLER_BINARY(no_cache=no_cache).loaded_abspath
-        assert ansible_playbook
-
         if self.dry_run:
             logger.info(
                 "DRY RUN (%s): ansible-playbook update %s",
@@ -416,6 +413,9 @@ class AnsibleProvider(BinProvider):
                 " ".join(install_args),
             )
             return f"DRY RUN: would update {install_args} via ansible"
+
+        ansible_playbook = self.INSTALLER_BINARY(no_cache=no_cache).loaded_abspath
+        assert ansible_playbook
 
         module_extra_kwargs = self.get_ansible_module_extra_kwargs()
         if module_extra_kwargs:
@@ -452,9 +452,6 @@ class AnsibleProvider(BinProvider):
     ) -> bool:
         install_args = install_args or self.get_install_args(bin_name)
 
-        ansible_playbook = self.INSTALLER_BINARY(no_cache=no_cache).loaded_abspath
-        assert ansible_playbook
-
         if self.dry_run:
             logger.info(
                 "DRY RUN (%s): ansible-playbook uninstall %s",
@@ -462,6 +459,9 @@ class AnsibleProvider(BinProvider):
                 " ".join(install_args),
             )
             return True
+
+        ansible_playbook = self.INSTALLER_BINARY(no_cache=no_cache).loaded_abspath
+        assert ansible_playbook
 
         module_extra_kwargs = self.get_ansible_module_extra_kwargs()
         if module_extra_kwargs:

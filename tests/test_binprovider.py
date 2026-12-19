@@ -277,3 +277,14 @@ class TestBinProvider:
                 timeout=2,
                 quiet=True,
             )
+
+
+def test_dry_run_does_not_create_managed_environment(tmp_path):
+    root = tmp_path / "pip"
+    provider = PipProvider(install_root=root, bin_dir=root / "bin")
+    for action in (provider.install, provider.update):
+        result = action("black", dry_run=True, no_cache=True)
+        assert result and result.name == "black"
+        assert not root.exists()
+    assert provider.uninstall("black", dry_run=True)
+    assert not root.exists()
