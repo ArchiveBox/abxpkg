@@ -90,7 +90,6 @@ from .config import (
 from .windows_compat import (
     DEFAULT_PATH,
     IS_WINDOWS,
-    drop_privileges_preexec,
     ensure_writable_cache_dir,
     get_current_euid,
     get_pw_record,
@@ -719,10 +718,6 @@ class BinProvider(BaseModel):
         except Exception:
             return False
 
-    @staticmethod
-    def uid_has_passwd_entry(uid: int) -> bool:
-        return uid_has_passwd_entry(uid)
-
     def detect_euid(
         self,
         owner_paths: Iterable[str | Path | None] = (),
@@ -768,13 +763,10 @@ class BinProvider(BaseModel):
                     # INSTALLER_BIN is not always available (e.g. at import time, or if it dynamically changes)
                     pass
 
-        if candidate_euid is not None and not self.uid_has_passwd_entry(candidate_euid):
+        if candidate_euid is not None and not uid_has_passwd_entry(candidate_euid):
             candidate_euid = current_euid
 
         return candidate_euid if candidate_euid is not None else current_euid
-
-    def get_pw_record(self, uid: int) -> Any:
-        return get_pw_record(uid)
 
     @property
     def EUID(self) -> int:
@@ -1561,7 +1553,7 @@ class BinProvider(BaseModel):
         ) from validation_err
 
     def _ensure_writable_cache_dir(self, cache_dir: Path) -> bool:
-        pw_record = self.get_pw_record(self.EUID)
+        pw_record = get_pw_record(self.EUID)
         return ensure_writable_cache_dir(cache_dir, self.EUID, pw_record.pw_gid)
 
     def _raise_proc_error(
@@ -1643,8 +1635,8 @@ class BinProvider(BaseModel):
             base_env=explicit_env,
         )
         base_env["PWD"] = str(cwd_path)
-        target_pw_record = self.get_pw_record(self.EUID)
-        current_pw_record = self.get_pw_record(current_euid)
+        target_pw_record = get_pw_record(self.EUID)
+        current_pw_record = get_pw_record(current_euid)
         run_as_uid = target_pw_record.pw_uid
         run_as_gid = target_pw_record.pw_gid
 
@@ -1664,10 +1656,6 @@ class BinProvider(BaseModel):
 
         sudo_env = _env_for_identity(target_pw_record, source_env=base_env)
         fallback_env = _env_for_identity(current_pw_record, source_env=base_env)
-
-        # Returns a callable on Unix, ``None`` on Windows. Passing ``None``
-        # to ``subprocess`` is valid; passing a callable there raises.
-        drop_privileges = drop_privileges_preexec(run_as_uid, run_as_gid)
 
         if self.dry_run and not is_version_probe:
             return subprocess.CompletedProcess(cmd, 0, "", "skipped (dry run)")
@@ -1707,11 +1695,15 @@ class BinProvider(BaseModel):
                     sudo_proc.stderr,
                 )
 
+        # Let subprocess set groups before dropping root and abort on failure.
+        # A non-root caller can only change identity through sudo above.
+        if not IS_WINDOWS and current_euid == 0 and run_as_uid > 0:
+            kwargs.update(user=run_as_uid, group=run_as_gid, extra_groups=[])
+            fallback_env = sudo_env
         proc = subprocess.run(
             cmd,
             cwd=str(cwd_path),
             env=fallback_env,
-            preexec_fn=drop_privileges,
             **kwargs,
         )
         if sudo_failure_output and proc.returncode != 0:

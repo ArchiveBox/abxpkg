@@ -1,7 +1,7 @@
 """POSIX compatibility shims for Windows hosts.
 
 abxpkg was written for Unix: it reads the ``pwd`` database, runs
-subprocesses with ``preexec_fn=drop_privileges``, chowns cache dirs to
+subprocesses with a target UID and GID, chowns cache dirs to
 the calling user, and symlinks managed binaries into its ``bin_dir``.
 None of those concepts map 1:1 onto Windows. Rather than sprinkling
 ``if IS_WINDOWS`` branches across every provider, everything that
@@ -30,7 +30,6 @@ import tempfile
 from collections import namedtuple
 from pathlib import Path
 from typing import Any
-from collections.abc import Callable
 
 
 IS_WINDOWS: bool = platform.system().lower() == "windows"
@@ -226,29 +225,6 @@ def ensure_writable_cache_dir(
             pass
 
     return cache_dir.is_dir() and os.access(cache_dir, os.W_OK)
-
-
-def drop_privileges_preexec(uid: int, gid: int) -> Callable[[], None] | None:
-    """Return a ``preexec_fn`` that drops the child to ``(uid, gid)``.
-
-    ``subprocess`` explicitly rejects a non-``None`` ``preexec_fn`` on
-    Windows, and ``os.setuid`` / ``os.setgid`` don't exist there, so we
-    return ``None`` (which ``subprocess`` accepts happily) whenever the
-    platform is Windows or the caller passed the ``UNKNOWN_EUID`` (``-1``)
-    sentinel. The same escape hatch is what prevents the sudo branch in
-    :meth:`BinProvider.exec` from ever firing on Windows.
-    """
-    if IS_WINDOWS or uid < 0 or gid < 0:
-        return None
-
-    def _drop() -> None:
-        try:
-            os.setuid(uid)
-            os.setgid(gid)
-        except Exception:
-            pass
-
-    return _drop
 
 
 def link_binary(source: Path, link_path: Path) -> Path:
