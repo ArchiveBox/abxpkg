@@ -320,27 +320,19 @@ class BunProvider(BinProvider):
                 pass
         return results
 
-    @remap_kwargs({"packages": "install_args"})
-    def default_install_handler(
+    def _package_command(
         self,
-        bin_name: str,
-        install_args: InstallArgs | None = None,
-        postinstall_scripts: bool | None = None,
-        min_release_age: float | None = None,
-        min_version: SemVer | None = None,
-        no_cache: bool = False,
-        timeout: int | None = None,
-    ) -> str:
-        installer_bin = self.INSTALLER_BINARY(
-            no_cache=no_cache,
-            install=True,
-        ).loaded_abspath
-        assert installer_bin
+        action: str,
+        install_args: InstallArgs,
+        postinstall_scripts: bool | None,
+        min_release_age: float | None,
+        min_version: SemVer | None,
+        no_cache: bool,
+    ) -> tuple[list[str], InstallArgs]:
         postinstall_scripts = (
             False if postinstall_scripts is None else postinstall_scripts
         )
         min_release_age = 7.0 if min_release_age is None else min_release_age
-        install_args = install_args or self.get_install_args(bin_name)
         if min_version:
             install_args = [
                 f"{arg}@>={min_version}"
@@ -354,12 +346,8 @@ class BunProvider(BinProvider):
         if any(arg == "--ignore-scripts" for arg in install_args):
             postinstall_scripts = False
 
-        cache_arg = (
-            "--no-cache"
-            if no_cache or not self._ensure_writable_cache_dir(self.cache_dir)
-            else f"--cache-dir={self.cache_dir}"
-        )
-        cmd: list[str] = ["add", cache_arg, "-g"]
+        cache_arg = "--no-cache" if no_cache else f"--cache-dir={self.cache_dir}"
+        cmd: list[str] = ["add" if action == "install" else "update", cache_arg, "-g"]
         if not postinstall_scripts:
             cmd.append("--ignore-scripts")
         elif not self._has_cli_flag(
@@ -382,7 +370,32 @@ class BunProvider(BinProvider):
                 f"--minimum-release-age={max(int(min_release_age * 24 * 60 * 60), 1)}",
             )
         cmd.extend(install_args)
+        return cmd, install_args
 
+    @remap_kwargs({"packages": "install_args"})
+    def default_install_handler(
+        self,
+        bin_name: str,
+        install_args: InstallArgs | None = None,
+        postinstall_scripts: bool | None = None,
+        min_release_age: float | None = None,
+        min_version: SemVer | None = None,
+        no_cache: bool = False,
+        timeout: int | None = None,
+    ) -> str:
+        installer_bin = self.INSTALLER_BINARY(
+            no_cache=no_cache,
+            install=True,
+        ).loaded_abspath
+        assert installer_bin
+        cmd, install_args = self._package_command(
+            "install",
+            install_args or self.get_install_args(bin_name),
+            postinstall_scripts,
+            min_release_age,
+            min_version,
+            no_cache or not self._ensure_writable_cache_dir(self.cache_dir),
+        )
         proc = self.exec(bin_name=installer_bin, cmd=cmd, timeout=timeout)
         if proc.returncode != 0:
             self._raise_proc_error("install", install_args, proc)
@@ -404,74 +417,19 @@ class BunProvider(BinProvider):
             install=True,
         ).loaded_abspath
         assert installer_bin
-        postinstall_scripts = (
-            False if postinstall_scripts is None else postinstall_scripts
+        cmd, install_args = self._package_command(
+            "update",
+            install_args or self.get_install_args(bin_name),
+            postinstall_scripts,
+            min_release_age,
+            min_version,
+            no_cache or not self._ensure_writable_cache_dir(self.cache_dir),
         )
-        min_release_age = 7.0 if min_release_age is None else min_release_age
-        install_args = install_args or self.get_install_args(bin_name)
-        if min_version:
-            install_args = [
-                f"{arg}@>={min_version}"
-                if arg
-                and not arg.startswith(("-", ".", "/"))
-                and ":" not in arg.split("/")[0]
-                and "@" not in arg.split("/")[-1]
-                else arg
-                for arg in install_args
-            ]
-        if any(arg == "--ignore-scripts" for arg in install_args):
-            postinstall_scripts = False
-
-        cache_arg = (
-            "--no-cache"
-            if no_cache or not self._ensure_writable_cache_dir(self.cache_dir)
-            else f"--cache-dir={self.cache_dir}"
-        )
-        cmd: list[str] = ["update", cache_arg, "-g"]
-        if not postinstall_scripts:
-            cmd.append("--ignore-scripts")
-        elif not self._has_cli_flag(
-            install_args,
-            "--trust",
-        ):
-            cmd.append("--trust")
-        if (
-            min_release_age is not None
-            and min_release_age > 0
-            and not self._has_cli_flag(
-                install_args,
-                "--minimum-release-age",
-            )
-        ):
-            cmd.append(
-                f"--minimum-release-age={max(int(min_release_age * 24 * 60 * 60), 1)}",
-            )
-        cmd.extend(install_args)
-
         proc = self.exec(bin_name=installer_bin, cmd=cmd, timeout=timeout)
         if proc.returncode != 0:
             # `bun update -g <pkg>` is rejected by some bun versions; fall
             # back to `bun add -g --force <pkg>` to refresh the global store.
-            cmd = ["add", cache_arg, "-g", "--force"]
-            if not postinstall_scripts:
-                cmd.append("--ignore-scripts")
-            elif not self._has_cli_flag(
-                install_args,
-                "--trust",
-            ):
-                cmd.append("--trust")
-            if (
-                min_release_age is not None
-                and min_release_age > 0
-                and not self._has_cli_flag(
-                    install_args,
-                    "--minimum-release-age",
-                )
-            ):
-                cmd.append(
-                    f"--minimum-release-age={max(int(min_release_age * 24 * 60 * 60), 1)}",
-                )
-            cmd.extend(install_args)
+            cmd = ["add", *cmd[1:3], "--force", *cmd[3:]]
             proc = self.exec(bin_name=installer_bin, cmd=cmd, timeout=timeout)
         if proc.returncode != 0:
             self._raise_proc_error("update", install_args, proc)

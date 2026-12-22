@@ -197,8 +197,16 @@ def mutation_locked(method=None, *, installation=False):
     if method is None:
         return functools.partial(mutation_locked, installation=installation)
 
+    signature = inspect.signature(method) if installation else None
+
     @functools.wraps(method)
     def locked(self, *args, **kwargs):
+        # Per-call dry_run is applied inside the decorated method. Check it
+        # before acquiring a lock so even the lock file stays untouched.
+        if signature is not None:
+            options = signature.bind(self, *args, **kwargs).arguments
+            if options.get("dry_run") is True:
+                return method(self, *args, **kwargs)
         with self.mutation_lock(installation=installation) as contended:
             contention_token = MUTATION_LOCK_CONTENDED.set(contended)
             try:
@@ -3806,6 +3814,54 @@ class BinProvider(BaseModel):
                 f"🚫 {self.__class__.__name__}.{action} resolved {bin_name} with version {loaded_version} which does not satisfy max_version {max_version}",
             )
 
+    def _package_command(
+        self,
+        action: str,
+        install_args: InstallArgs,
+        postinstall_scripts: bool | None,
+        min_release_age: float | None,
+        min_version: SemVer | None,
+        no_cache: bool,
+    ) -> tuple[list[str], InstallArgs]:
+        """Build arguments without installing or probing the package manager."""
+        return [], install_args
+
+    def _dry_run_package(
+        self,
+        action: Literal["install", "update"],
+        bin_name: BinName,
+        install_args: InstallArgs | None,
+        postinstall_scripts: bool | None,
+        min_release_age: float | None,
+        min_version: SemVer | None,
+        no_cache: bool,
+    ) -> ShallowBinary:
+        verb = "Installing" if action == "install" else "Updating"
+        logger.info("DRY RUN: %s %s via %s...", verb, bin_name, self.name)
+        # Setup and capability probes can bootstrap a missing installer. Only
+        # preview commands a provider can build without calling either one.
+        if type(self)._package_command is not BinProvider._package_command:
+            cmd, _ = self._package_command(
+                action,
+                install_args or self.get_install_args(bin_name, no_cache=no_cache),
+                postinstall_scripts,
+                min_release_age,
+                min_version,
+                no_cache,
+            )
+            logger.info("  $ %s", format_command([self.INSTALLER_BIN, *cmd]))
+        return ShallowBinary.model_construct(
+            name=bin_name,
+            description=bin_name,
+            loaded_binprovider=self,
+            loaded_abspath=UNKNOWN_ABSPATH,
+            loaded_version=UNKNOWN_VERSION,
+            loaded_sha256=UNKNOWN_SHA256,
+            loaded_mtime=UNKNOWN_MTIME,
+            loaded_euid=UNKNOWN_EUID,
+            binproviders=[self],
+        )
+
     # Config readers import provider types without installing anything. Keep
     # validation intact, but compile each operation's validator on its first call.
     @final
@@ -3846,39 +3902,14 @@ class BinProvider(BaseModel):
             bin_name=bin_name,
             handler_type="install",
         )
-        if (
+        read_only = (
             getattr(
                 getattr(install_handler, "__func__", install_handler),
                 "__name__",
                 "",
             )
             == "install_noop"
-        ):
-            result = self.load(bin_name=bin_name, quiet=quiet, no_cache=no_cache)
-            if result is not None:
-                self._assert_version_bounds_satisfied(
-                    bin_name=bin_name,
-                    action="install",
-                    loaded_version=result.loaded_version,
-                    min_version=min_version,
-                    max_version=max_version,
-                )
-            return result
-
-        if self.dry_run:
-            logger.info("DRY RUN (%s): install %s", self.name, bin_name)
-            return ShallowBinary.model_construct(
-                name=bin_name,
-                description=bin_name,
-                loaded_binprovider=self,
-                loaded_abspath=UNKNOWN_ABSPATH,
-                loaded_version=UNKNOWN_VERSION,
-                loaded_sha256=UNKNOWN_SHA256,
-                loaded_mtime=UNKNOWN_MTIME,
-                loaded_euid=UNKNOWN_EUID,
-                binproviders=[self],
-            )
-
+        )
         postinstall_scripts = (
             self.postinstall_scripts
             if postinstall_scripts is None
@@ -3887,6 +3918,17 @@ class BinProvider(BaseModel):
         min_release_age = (
             self.min_release_age if min_release_age is None else min_release_age
         )
+        if self.dry_run and not read_only:
+            return self._dry_run_package(
+                "install",
+                bin_name,
+                install_args,
+                postinstall_scripts,
+                min_release_age,
+                min_version,
+                no_cache,
+            )
+
         if postinstall_scripts is None:
             postinstall_scripts = not self.supports_postinstall_disable(
                 "install",
@@ -3921,6 +3963,18 @@ class BinProvider(BaseModel):
                 self.name,
             )
             postinstall_scripts = True
+        if read_only:
+            result = self.load(bin_name=bin_name, quiet=quiet, no_cache=no_cache)
+            if result is not None:
+                self._assert_version_bounds_satisfied(
+                    bin_name=bin_name,
+                    action="install",
+                    loaded_version=result.loaded_version,
+                    min_version=min_version,
+                    max_version=max_version,
+                )
+            return result
+
         installed: ShallowBinary | None = None
         if not no_cache or MUTATION_LOCK_CONTENDED.get():
             try:
@@ -4132,20 +4186,6 @@ class BinProvider(BaseModel):
         ):
             return None
 
-        if self.dry_run:
-            logger.info("DRY RUN (%s): update %s", self.name, bin_name)
-            return ShallowBinary.model_construct(
-                name=bin_name,
-                description=bin_name,
-                loaded_binprovider=self,
-                loaded_abspath=UNKNOWN_ABSPATH,
-                loaded_version=UNKNOWN_VERSION,
-                loaded_sha256=UNKNOWN_SHA256,
-                loaded_mtime=UNKNOWN_MTIME,
-                loaded_euid=UNKNOWN_EUID,
-                binproviders=[self],
-            )
-
         postinstall_scripts = (
             self.postinstall_scripts
             if postinstall_scripts is None
@@ -4154,6 +4194,16 @@ class BinProvider(BaseModel):
         min_release_age = (
             self.min_release_age if min_release_age is None else min_release_age
         )
+        if self.dry_run:
+            return self._dry_run_package(
+                "update",
+                bin_name,
+                None,
+                postinstall_scripts,
+                min_release_age,
+                min_version,
+                no_cache,
+            )
         if postinstall_scripts is None:
             postinstall_scripts = not self.supports_postinstall_disable(
                 "update",

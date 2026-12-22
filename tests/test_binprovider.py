@@ -1476,6 +1476,8 @@ assert PnpmProvider(install_root=None)._node_modules_dir() is None
 def test_dry_run_does_not_create_managed_environment(tmp_path):
     root = tmp_path / "pip"
     provider = PipProvider(install_root=root, bin_dir=root / "bin")
+    lock = provider.mutation_lock_path(installation=True)
+    assert lock is not None and not lock.exists()
     for action in (provider.install, provider.update):
         result = action("black", dry_run=True, no_cache=True)
         assert result and result.name == "black"
@@ -1488,3 +1490,4 @@ def test_dry_run_does_not_create_managed_environment(tmp_path):
     binary.symlink_to(sys.executable)
     assert provider.uninstall(binary.name, dry_run=True, no_cache=True) is True
     assert binary.is_symlink() and binary.samefile(sys.executable)
+    assert not lock.exists()

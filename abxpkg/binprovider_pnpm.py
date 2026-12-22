@@ -1115,30 +1115,19 @@ class PnpmProvider(BinProvider):
                 pass
         return results
 
-    @remap_kwargs({"packages": "install_args"})
-    def default_install_handler(
+    def _package_command(
         self,
-        bin_name: str,
-        install_args: InstallArgs | None = None,
-        postinstall_scripts: bool | None = None,
-        min_release_age: float | None = None,
-        min_version: SemVer | None = None,
-        no_cache: bool = False,
-        timeout: int | None = None,
-    ) -> str:
-        installer_bin = self.INSTALLER_BINARY(
-            no_cache=no_cache,
-            install=True,
-        ).loaded_abspath
-        assert installer_bin
-        if str(bin_name) == self.INSTALLER_BIN:
-            return str(installer_bin)
-        self._cache_node_runtime(no_cache=no_cache, install=True)
+        action: str,
+        install_args: InstallArgs,
+        postinstall_scripts: bool | None,
+        min_release_age: float | None,
+        min_version: SemVer | None,
+        no_cache: bool,
+    ) -> tuple[list[str], InstallArgs]:
         postinstall_scripts = (
             False if postinstall_scripts is None else postinstall_scripts
         )
         min_release_age = 7.0 if min_release_age is None else min_release_age
-        install_args = install_args or self.get_install_args(bin_name)
         if min_version or min_release_age > 0:
             # An unversioned name means the latest dist-tag to pnpm. When that
             # release is too young, a range lets pnpm select an eligible version
@@ -1158,18 +1147,25 @@ class PnpmProvider(BinProvider):
         ):
             postinstall_scripts = False
 
-        self._configure_project_libc()
         store_dir = self._store_dir(no_cache)
-        self._ensure_writable_cache_dir(store_dir)
         cmd: list[str] = [
-            "add",
+            "add" if action == "install" or min_version is not None else "update",
             "--loglevel=error",
             f"--store-dir={store_dir}",
         ]
+        # Unlike add/install, pnpm 10's update command does not request full
+        # metadata from supportedArchitectures; abbreviated records omit libc.
+        if action == "update" and not any(
+            arg in ("--config.fetchFullMetadata", "--config.fetch-full-metadata")
+            or arg.startswith(
+                ("--config.fetchFullMetadata=", "--config.fetch-full-metadata="),
+            )
+            for arg in install_args
+        ):
+            cmd.append("--config.fetchFullMetadata=true")
         if not postinstall_scripts:
             cmd.append("--ignore-scripts")
         else:
-            # pnpm 10+ blocks ALL postinstall scripts unless explicitly allowed.
             cmd.append("--config.dangerouslyAllowAllBuilds=true")
         if (
             min_release_age is not None
@@ -1185,7 +1181,37 @@ class PnpmProvider(BinProvider):
             )
         cmd.append(f"--dir={self.install_root}" if self.install_root else "--global")
         cmd.extend(install_args)
+        return cmd, install_args
 
+    @remap_kwargs({"packages": "install_args"})
+    def default_install_handler(
+        self,
+        bin_name: str,
+        install_args: InstallArgs | None = None,
+        postinstall_scripts: bool | None = None,
+        min_release_age: float | None = None,
+        min_version: SemVer | None = None,
+        no_cache: bool = False,
+        timeout: int | None = None,
+    ) -> str:
+        installer_bin = self.INSTALLER_BINARY(
+            no_cache=no_cache,
+            install=True,
+        ).loaded_abspath
+        assert installer_bin
+        if str(bin_name) == self.INSTALLER_BIN:
+            return str(installer_bin)
+        self._cache_node_runtime(no_cache=no_cache, install=True)
+        self._configure_project_libc()
+        self._ensure_writable_cache_dir(self._store_dir(no_cache))
+        cmd, install_args = self._package_command(
+            "install",
+            install_args or self.get_install_args(bin_name),
+            postinstall_scripts,
+            min_release_age,
+            min_version,
+            no_cache,
+        )
         proc = self.exec(
             bin_name=installer_bin,
             cmd=cmd,
@@ -1226,67 +1252,16 @@ class PnpmProvider(BinProvider):
         if str(bin_name) == self.INSTALLER_BIN:
             return str(installer_bin)
         self._cache_node_runtime(no_cache=no_cache, install=True)
-        postinstall_scripts = (
-            False if postinstall_scripts is None else postinstall_scripts
-        )
-        min_release_age = 7.0 if min_release_age is None else min_release_age
-        install_args = install_args or self.get_install_args(bin_name)
-        if min_version or min_release_age > 0:
-            # An unversioned name means the latest dist-tag to pnpm. When that
-            # release is too young, a range lets pnpm select an eligible version
-            # without disabling the age restriction or changing explicit pins.
-            version_range = f">={min_version}" if min_version else "*"
-            install_args = [
-                f"{arg}@{version_range}"
-                if arg
-                and not arg.startswith(("-", ".", "/"))
-                and ":" not in arg.split("/")[0]
-                and "@" not in arg.split("/")[-1]
-                else arg
-                for arg in install_args
-            ]
-        if any(
-            arg == "--ignore-scripts" for arg in ("--loglevel=error", *install_args)
-        ):
-            postinstall_scripts = False
-
         self._configure_project_libc()
-        store_dir = self._store_dir(no_cache)
-        self._ensure_writable_cache_dir(store_dir)
-        cmd: list[str] = [
-            "add" if min_version is not None else "update",
-            "--loglevel=error",
-            f"--store-dir={store_dir}",
-        ]
-        # Unlike add/install, pnpm 10's update command does not request full
-        # metadata from supportedArchitectures; abbreviated records omit libc.
-        if not any(
-            arg in ("--config.fetchFullMetadata", "--config.fetch-full-metadata")
-            or arg.startswith(
-                ("--config.fetchFullMetadata=", "--config.fetch-full-metadata="),
-            )
-            for arg in install_args
-        ):
-            cmd.append("--config.fetchFullMetadata=true")
-        if not postinstall_scripts:
-            cmd.append("--ignore-scripts")
-        else:
-            cmd.append("--config.dangerouslyAllowAllBuilds=true")
-        if (
-            min_release_age is not None
-            and min_release_age > 0
-            and not any(
-                arg == "--config.minimumReleaseAge"
-                or arg.startswith("--config.minimumReleaseAge=")
-                for arg in ("--loglevel=error", *install_args)
-            )
-        ):
-            cmd.append(
-                f"--config.minimumReleaseAge={max(int(min_release_age * 24 * 60), 1)}",
-            )
-        cmd.append(f"--dir={self.install_root}" if self.install_root else "--global")
-        cmd.extend(install_args)
-
+        self._ensure_writable_cache_dir(self._store_dir(no_cache))
+        cmd, install_args = self._package_command(
+            "update",
+            install_args or self.get_install_args(bin_name),
+            postinstall_scripts,
+            min_release_age,
+            min_version,
+            no_cache,
+        )
         proc = self.exec(
             bin_name=installer_bin,
             cmd=cmd,
