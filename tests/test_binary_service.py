@@ -907,6 +907,42 @@ def test_binary_service_reuses_absolute_path_request_projection(
     assert binary_load_calls[0] == 0
 
 
+@pytest.mark.parametrize("same_path", [True, False])
+def test_named_request_with_hydrated_binary_selector(
+    tmp_path: Path,
+    same_path: bool,
+) -> None:
+    from abxpkg.binary_service import BinaryRequestEvent, BinaryService
+
+    lib = tmp_path / "lib"
+    provider = EnvProvider(install_root=lib / "env")
+    loaded = provider.load("python3")
+    assert loaded is not None
+    projected = provider.project_binary(loaded, "python3")
+    assert projected is not None
+    # Another path to the same interpreter could select another virtualenv.
+    other = tmp_path / "python3"
+    other.symlink_to(projected)
+
+    async def run(selector: Path | None) -> None:
+        bus = abxbus.EventBus(name="test_named_request_selector")
+        BinaryService(bus, auto_install=False, lib_dir=lib)
+        env = dict(os.environ)
+        env.pop("PYTHON3_BINARY", None)
+        if selector:
+            env["PYTHON3_BINARY"] = str(selector)
+        request = BinaryRequestEvent(name="python3", binproviders="env", base_env=env)
+        await bus.emit(request).now()
+        await bus.wait_until_idle()
+        await request.event_results_list(raise_if_none=False)
+        await bus.destroy(clear=False)
+
+    asyncio.run(run(None))
+    with count_calls(BinaryService._load) as loads:
+        asyncio.run(run(projected if same_path else other))
+    assert loads[0] == (0 if same_path else 1)
+
+
 def test_binary_service_reuses_normalized_absolute_path_request_projection(
     tmp_path: Path,
 ) -> None:

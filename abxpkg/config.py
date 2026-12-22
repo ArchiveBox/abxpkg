@@ -1170,24 +1170,26 @@ def _load_cached_request_projection(
                     env=current_env,
                 )
                 projection = raw_projections.get(projection_key)
-                # Hydration may also replace FOO_BINARY=foo with this exact
-                # cached path. Only that bound selector is equivalent; changes
-                # to PATH, VIRTUAL_ENV, or any other provider inputs still miss.
+            # Hydration can set FOO_BINARY to the verified projection while
+            # the request itself still says "foo". Compare the exact spelling
+            # of the path, since two aliases can select different runtimes.
+            if isinstance(projection, dict) and isinstance(record.get("bin_name"), str):
                 binary_env_key = (
                     f"{str(record['bin_name']).upper().replace('-', '_')}_BINARY"
                 )
-                validation = (
-                    projection.get("validation")
-                    if isinstance(projection, dict)
-                    else None
-                )
+                validation = projection.get("validation")
                 env_base = (
                     validation.get("env_base") if isinstance(validation, dict) else None
                 )
                 if (
                     isinstance(env_base, dict)
                     and env_base.get(binary_env_key) in (None, record["bin_name"])
-                    and current_env.get(binary_env_key) == request["name"]
+                    and current_env.get(binary_env_key)
+                    == (
+                        request["name"]
+                        if os.path.isabs(str(request["name"]))
+                        else record["abspath"]
+                    )
                 ):
                     projection_ignored_env_keys += (binary_env_key,)
             if not isinstance(projection, dict):
