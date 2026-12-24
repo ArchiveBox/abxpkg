@@ -1,0 +1,21 @@
+docs/vm/build.mjs
+  s_5ec7e1aa914d69::t_c28f6344199e1a 54-56
+docs/vm/worker.js
+  s_5ec7e1aa914d69::t_c28f6344199e1a 74
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "2ce5e791559388f71d4f78746a5f8eb0151bd020",
+  "prompts": {},
+  "sessions": {
+    "s_5ec7e1aa914d69": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a216fa-9135-7f82-9814-886f24937e1b",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Nick Sweeting <git@sweeting.me>"
+    }
+  }
+}
