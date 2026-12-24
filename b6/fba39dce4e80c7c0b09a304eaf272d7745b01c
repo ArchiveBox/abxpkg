@@ -1,0 +1,23 @@
+.github/pages/verify.py
+  s_5ec7e1aa914d69::t_b1eedfef36bff7 6,60-65,361-362
+.github/workflows/deploy-pages.yml
+  s_5ec7e1aa914d69::t_c0f68e9d18fa35 142-154
+docs/vm/worker.js
+  s_5ec7e1aa914d69::t_bbc4eb3e3fcf44 72-75
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "b6fba39dce4e80c7c0b09a304eaf272d7745b01c",
+  "prompts": {},
+  "sessions": {
+    "s_5ec7e1aa914d69": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a216fa-9135-7f82-9814-886f24937e1b",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Nick Sweeting <git@sweeting.me>"
+    }
+  }
+}
