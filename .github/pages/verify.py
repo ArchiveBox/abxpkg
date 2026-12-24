@@ -3,6 +3,7 @@
 import argparse
 import json
 import os
+import subprocess
 from functools import partial
 from http.server import ThreadingHTTPServer
 from pathlib import Path
@@ -56,6 +57,12 @@ def verify(output, evidence):
     thread = Thread(target=server.serve_forever, daemon=True)
     thread.start()
     origin = f"http://127.0.0.1:{server.server_port}"
+    # The public relay only accepts published origins. Give this browser's
+    # ephemeral origin its own loopback instance of the same relay.
+    relay = subprocess.Popen(
+        ["node", "archivebox-unkernel/wisp.js"],
+        env={**os.environ, "ARCHIVEBOX_EXTENSION_ORIGIN": origin},
+    )
     try:
         with sync_playwright() as playwright:
             browser = playwright.chromium.launch(
@@ -351,6 +358,8 @@ def verify(output, evidence):
                 )
             browser.close()
     finally:
+        relay.terminate()
+        relay.wait()
         server.shutdown()
         server.server_close()
         thread.join()

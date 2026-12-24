@@ -139,6 +139,19 @@ jobs:
               else:
                   subprocess.run(['gh', 'release', 'upload', tag, str(part), '--repo', repo], check=True)
           PY
+      - name: Fetch the Live relay for the local Chromium preview
+        uses: actions/checkout@v4
+        with:
+          repository: ArchiveBox/archivebox-unkernel
+          ref: 26eccb154128f775f2ca3409cd05d337e9048f01
+          persist-credentials: false
+          path: archivebox-unkernel
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /package*.json
+            /wisp.js
+            /wisp-address.mjs
+      - run: npm ci --ignore-scripts --omit=dev --prefix archivebox-unkernel
       # END REPOSITORY-SPECIFIC BUILD
 
       - name: Verify website in Chromium

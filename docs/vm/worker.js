@@ -69,9 +69,10 @@ self.onmessage = async ({ data }) => {
       kernel,
       distro: new BaseDisk(base),
       restore: snapshot,
-      // Wisp carries guest TCP/DNS through the existing ugNAS HTTP proxy.
-      // A Debian-only fetchRoutes backend left all other hosts unreachable.
-      net: wispBackend('wss://vm.archivebox.io/runtime/wisp/'),
+      // The local site preview runs Live's relay alongside Chromium.
+      net: wispBackend(self.location.hostname === '127.0.0.1'
+        ? 'ws://127.0.0.1:8128/runtime/wisp/'
+        : 'wss://vm.archivebox.io/runtime/wisp/'),
     });
     if (snapshot.ttys?.length !== 1) throw new Error('Snapshot has no terminal session');
     shell = await vm.attach(snapshot.ttys[0], { cols: data.cols, rows: data.rows });
