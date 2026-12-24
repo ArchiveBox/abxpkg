@@ -51,9 +51,9 @@ for (const [name, path] of Object.entries({ unkernel: 'unkernel/LICENSE', 'unker
 }
 // Match the browser's devices when saving: the same network MAC and read-only
 // distro identity are required by Unkernel's snapshot validation.
-// Exercise the browser's actual transport through the existing ugNAS proxy.
-// A fetchRoutes backend with only the Debian mirror left all registries offline.
-const network = () => wispBackend('wss://tlsnotary.archivebox.io/wisp/');
+// The browser sends the site origin automatically. The Node verification
+// guest must supply it to use the same restricted Live relay.
+const network = () => wispBackend('wss://vm.archivebox.io/runtime/wisp/', { headers: { Origin: 'https://abxpkg.archivebox.io' } });
 // Filesystem mtimes and HTTP validators cannot be compared across hosts. The
 // immutable, content-addressed image uses the same SHA-256 identity on both;
 // Unkernel also checks its filesystem UUID, header, size and generation.

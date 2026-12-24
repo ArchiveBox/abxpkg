@@ -71,7 +71,7 @@ self.onmessage = async ({ data }) => {
       restore: snapshot,
       // Wisp carries guest TCP/DNS through the existing ugNAS HTTP proxy.
       // A Debian-only fetchRoutes backend left all other hosts unreachable.
-      net: wispBackend('wss://tlsnotary.archivebox.io/wisp/'),
+      net: wispBackend('wss://vm.archivebox.io/runtime/wisp/'),
     });
     if (snapshot.ttys?.length !== 1) throw new Error('Snapshot has no terminal session');
     shell = await vm.attach(snapshot.ttys[0], { cols: data.cols, rows: data.rows });
