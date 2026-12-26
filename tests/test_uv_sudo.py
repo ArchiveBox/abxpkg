@@ -1,10 +1,61 @@
 # ci-runner: hosted
-"""Install managed uv packages with a real shared installer and private home."""
+"""Exercise provider identity handling with sudo and unprivileged users."""
 
 import subprocess
 from pathlib import Path
 
 import pytest
+
+
+@pytest.mark.docker_required
+def test_non_root_provider_inherits_service_identity(test_machine, tmp_path):
+    docker = test_machine.require_docker_daemon()
+    repo = Path(__file__).resolve().parents[1]
+    # Reject identity changes even when the requested IDs already match.
+    # EPERM alone would let best-effort calls pass unnoticed.
+    profile = tmp_path / "service.json"
+    profile.write_text(
+        '{"defaultAction":"SCMP_ACT_ALLOW","syscalls":[{"action":"SCMP_ACT_KILL_PROCESS",'
+        '"names":["setuid","setgid","setresuid","setresgid","setgroups","chown","fchown","fchownat"]}]}',
+    )
+    result = subprocess.run(
+        [
+            docker,
+            "run",
+            "--rm",
+            "-i",
+            "--user=nobody",
+            "--workdir=/tmp",
+            "--env=HOME=/tmp",
+            "--env=UV_PROJECT_ENVIRONMENT=/tmp/venv",
+            "--security-opt=no-new-privileges",
+            f"--security-opt=seccomp={profile}",
+            f"--volume={repo}:/src:ro",
+            "ghcr.io/astral-sh/uv:python3.13-bookworm-slim",
+            "uv",
+            "run",
+            "--project=/src",
+            "--no-dev",
+            "python",
+            "-",
+        ],
+        input="""
+import os
+from pathlib import Path
+from abxpkg import EnvProvider
+assert os.getuid() == os.geteuid() != 0
+provider = EnvProvider()
+assert provider._ensure_writable_cache_dir(Path("cache"))
+probe = provider.exec("/usr/bin/dpkg-query", ["-L", "bash"], check=True)
+assert "/bin/bash" in probe.stdout
+provider.exec("/usr/bin/id", ["-un"], replace_process=True)
+""",
+        capture_output=True,
+        text=True,
+        timeout=180,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "nobody"
 
 
 @pytest.mark.docker_required

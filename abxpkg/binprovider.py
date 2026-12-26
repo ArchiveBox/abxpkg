@@ -3080,18 +3080,21 @@ class BinProvider(BaseModel):
 
         cache_dir.mkdir(parents=True, exist_ok=True)
 
-        pw_record = self.get_pw_record(self.EUID)
-        try:
-            os.chown(cache_dir, self.EUID, pw_record.pw_gid)
-        except PermissionError:
-            pass
+        # Only a root installer can hand the cache off to another user.
+        # A non-root service may be killed on chown even for its own files.
+        cache_stat = cache_dir.stat()
+        if os.geteuid() == 0 and cache_stat.st_uid != self.EUID:
+            pw_record = self.get_pw_record(self.EUID)
+            try:
+                os.chown(cache_dir, self.EUID, pw_record.pw_gid)
+            except PermissionError:
+                pass
 
-        try:
-            cache_dir.chmod(
-                cache_dir.stat().st_mode | stat.S_IWUSR | stat.S_IWGRP | stat.S_IWOTH,
-            )
-        except PermissionError:
-            pass
+        if not cache_stat.st_mode & stat.S_IWUSR:
+            try:
+                cache_dir.chmod(cache_stat.st_mode | stat.S_IWUSR)
+            except PermissionError:
+                pass
 
         if not (cache_dir.is_dir() and os.access(cache_dir, os.W_OK)):
             return False
@@ -3266,10 +3269,7 @@ class BinProvider(BaseModel):
                     # dropping its group; subprocess applies group before user.
                     # Discovery stays sequential in this mixed-identity state.
                     popen_kwargs["preexec_fn"] = drop_privileges
-                elif current_euid == 0 or (
-                    run_as_uid == current_euid
-                    and run_as_gid in (os.getgid(), os.getegid())
-                ):
+                else:
                     popen_kwargs.update(user=run_as_uid, group=run_as_gid)
             capture_output = popen_kwargs.pop("capture_output", True)
             if capture_output:
@@ -3538,7 +3538,10 @@ class BinProvider(BaseModel):
         proc = _run_exec(
             cmd,
             env=dropped_env,
-            drop_identity=True,
+            # Supplying even the current user/group makes Popen issue setuid
+            # and setgid. Inherit the service identity for both Popen and exec
+            # unless we have root privileges to drop (including real UID 0).
+            drop_identity=current_euid == 0 or os.getuid() == 0,
         )
         if sudo_failure_output and proc.returncode != 0:
             return subprocess.CompletedProcess(

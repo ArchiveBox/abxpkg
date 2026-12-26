@@ -190,6 +190,13 @@ class TestBinProvider:
         ]
         assert not subprocess_calls
 
+    def test_writable_cache_keeps_private_permissions(self, tmp_path):
+        cache = tmp_path / "cache"
+        cache.mkdir(mode=0o700)
+        provider = EnvProvider(euid=os.geteuid())
+        assert provider._ensure_writable_cache_dir(cache)
+        assert cache.stat().st_mode & 0o777 == 0o700
+
     def test_exec_preserves_caller_home_without_changing_identity(self, tmp_path):
         import pwd
 
