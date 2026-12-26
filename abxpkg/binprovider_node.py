@@ -411,12 +411,24 @@ class NodeProvider(BinProvider):
         # Other providers can install without reading a Node distribution archive.
         import tarfile
 
+        class NodeArchive(tarfile.TarFile):
+            def chown(
+                self,
+                tarinfo: tarfile.TarInfo,
+                targetpath: str | bytes | os.PathLike[str] | os.PathLike[bytes],
+                numeric_owner: bool,
+            ) -> None:
+                # The data filter strips owner IDs, but tarfile still issues
+                # chown(-1, -1) for every member as root. Only the handoff
+                # below knows which runtime user should own this installation.
+                return
+
         with tempfile.TemporaryDirectory(
             dir=self.install_root.parent,
             prefix=".node-install-",
         ) as temp_dir:
             staging_dir = Path(temp_dir)
-            with tarfile.open(archive_path, mode="r:*") as archive:
+            with NodeArchive.open(archive_path, mode="r:*") as archive:
                 archive.extractall(staging_dir, filter="data")
             extracted_root = staging_dir / archive_root
             staged_node = extracted_root / "bin" / "node"

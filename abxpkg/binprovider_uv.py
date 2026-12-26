@@ -1239,14 +1239,8 @@ class UvProvider(BinProvider):
             cache_kind,
         )
         if self.install_root is not None:
+            # The base provider already owns the derived cache handoff.
             self._ensure_managed_root_access(self.install_root)
-            derived_env_path = self.derived_env_path
-            if os.geteuid() == 0 and derived_env_path and derived_env_path.exists():
-                try:
-                    pw_record = self.get_pw_record(self.EUID)
-                    os.chown(derived_env_path, self.EUID, pw_record.pw_gid)
-                except (PermissionError, OSError, KeyError):
-                    pass
         return result
 
     @remap_kwargs({"packages": "install_args"})

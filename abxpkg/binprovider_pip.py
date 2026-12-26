@@ -398,10 +398,14 @@ class PipProvider(BinProvider):
 
     def _ensure_managed_root_access(self) -> None:
         """Keep pip-created managed venv/cache roots owned by this provider's runtime UID."""
-        if self.install_root is None or (os.geteuid() != 0 and os.getuid() != 0):
+        # Only an effective root installer handing the venv to another user
+        # needs to change ownership. A real UID of 0 alone cannot chown it.
+        if self.install_root is None or os.geteuid() != 0:
             return
 
         uid = self.EUID
+        if uid == 0:
+            return
         try:
             gid = self.get_pw_record(uid).pw_gid
         except KeyError:
@@ -415,29 +419,28 @@ class PipProvider(BinProvider):
             self.cache_dir,
         ]
         for root in roots:
-            if not root.exists():
-                continue
             try:
-                os.chown(root, uid, gid)
-            except (PermissionError, OSError):
+                info = root.lstat()
+                if info.st_uid != uid or info.st_gid != gid:
+                    os.chown(root, uid, gid, follow_symlinks=False)
+            except (NotImplementedError, OSError):
                 pass
 
-        if not self.install_root.exists():
+        # os.walk follows a symlink used as the starting directory, even
+        # with followlinks=False. Leave an external venv tree alone.
+        if self.install_root.is_symlink() or not self.install_root.exists():
             return
 
         for current_root, dir_names, file_names in os.walk(self.install_root):
             current_path = Path(current_root)
-            for path in [
-                current_path,
-                *[current_path / name for name in dir_names],
-                *[current_path / name for name in file_names],
-            ]:
+            # Each directory is already covered by its parent's listing.
+            for name in (*dir_names, *file_names):
+                path = current_path / name
                 try:
-                    if path.is_symlink():
-                        os.lchown(path, uid, gid)
-                    else:
-                        os.chown(path, uid, gid)
-                except (NotImplementedError, PermissionError, OSError):
+                    info = path.lstat()
+                    if info.st_uid != uid or info.st_gid != gid:
+                        os.chown(path, uid, gid, follow_symlinks=False)
+                except (NotImplementedError, OSError):
                     pass
 
     def _security_flags(

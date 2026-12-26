@@ -8,7 +8,8 @@ import pytest
 
 
 @pytest.mark.docker_required
-def test_non_root_provider_inherits_service_identity(test_machine, tmp_path):
+@pytest.mark.parametrize("service_user", ["nobody", "root"])
+def test_provider_inherits_service_identity(test_machine, tmp_path, service_user):
     docker = test_machine.require_docker_daemon()
     repo = Path(__file__).resolve().parents[1]
     # Reject identity changes even when the requested IDs already match.
@@ -24,7 +25,7 @@ def test_non_root_provider_inherits_service_identity(test_machine, tmp_path):
             "run",
             "--rm",
             "-i",
-            "--user=nobody",
+            f"--user={service_user}",
             "--workdir=/tmp",
             "--env=HOME=/tmp",
             "--env=UV_PROJECT_ENVIRONMENT=/tmp/venv",
@@ -38,16 +39,21 @@ def test_non_root_provider_inherits_service_identity(test_machine, tmp_path):
             "--no-dev",
             "python",
             "-",
+            service_user,
         ],
         input="""
 import os
+import pwd
+import sys
 from pathlib import Path
 from abxpkg import EnvProvider
-assert os.getuid() == os.geteuid() != 0
-provider = EnvProvider()
+assert os.getuid() == os.geteuid() == pwd.getpwnam(sys.argv[1]).pw_uid
+provider = EnvProvider(install_root=Path("/tmp/lib/env"))
 assert provider._ensure_writable_cache_dir(Path("cache"))
 probe = provider.exec("/usr/bin/dpkg-query", ["-L", "bash"], check=True)
 assert "/bin/bash" in probe.stdout
+assert provider.load("bash") is not None
+assert provider.derived_env_path.stat().st_uid == os.geteuid()
 provider.exec("/usr/bin/id", ["-un"], replace_process=True)
 """,
         capture_output=True,
@@ -55,7 +61,7 @@ provider.exec("/usr/bin/id", ["-un"], replace_process=True)
         timeout=180,
     )
     assert result.returncode == 0, result.stderr
-    assert result.stdout.strip() == "nobody"
+    assert result.stdout.strip() == service_user
 
 
 @pytest.mark.docker_required

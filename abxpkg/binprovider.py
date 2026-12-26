@@ -1517,7 +1517,9 @@ class BinProvider(BaseModel):
         cache[cache_key] = record
         try:
             save_derived_cache(derived_env_path, cache)
-            if os.geteuid() == 0:
+            # The atomic replacement already belongs to its writer. Only
+            # hand it off when a root installer is acting for another user.
+            if os.geteuid() == 0 and self.EUID != 0:
                 try:
                     pw_record = self.get_pw_record(self.EUID)
                     os.chown(derived_env_path, self.EUID, pw_record.pw_gid)
@@ -3204,6 +3206,7 @@ class BinProvider(BaseModel):
 
         # https://stackoverflow.com/a/6037494/2156113
         # copy env and modify it to run the subprocess as the the designated user
+        current_uid = os.getuid()
         current_euid = os.geteuid()
         explicit_env = kwargs.pop("env", None)
         base_env = self.build_exec_env(
@@ -3226,18 +3229,12 @@ class BinProvider(BaseModel):
         }
 
         def drop_privileges():
-            try:
-                # ArchiveBox may start under sudo, lower only its effective uid,
-                # then spawn installers from that mixed ruid=0/euid=user state.
-                # Permanently drop the child before exec so tools like unzip
-                # cannot create root-owned cache files that later hook code
-                # running as the user cannot chmod/remove.
-                if os.getuid() == 0 and os.geteuid() != 0:
-                    os.seteuid(0)
-                os.setgid(run_as_gid)
-                os.setuid(run_as_uid)
-            except Exception:
-                pass
+            # A mixed sudo identity must regain root to drop it permanently.
+            # Never exec the installer with retained privileges if that fails.
+            if current_uid == 0 and current_euid != 0:
+                os.seteuid(0)
+            os.setgid(run_as_gid)
+            os.setuid(run_as_uid)
 
         if self.dry_run and not is_version_probe:
             return subprocess.CompletedProcess(cmd, 0, "", "skipped (dry run)")
@@ -3264,7 +3261,7 @@ class BinProvider(BaseModel):
             # concurrent provider checks, even when the callback only sets IDs.
             popen_kwargs["start_new_session"] = True
             if drop_identity:
-                if os.getuid() == 0 and current_euid != 0:
+                if current_uid == 0 and current_euid != 0:
                     # This legacy sudo state must regain effective root before
                     # dropping its group; subprocess applies group before user.
                     # Discovery stays sequential in this mixed-identity state.
@@ -3539,9 +3536,10 @@ class BinProvider(BaseModel):
             cmd,
             env=dropped_env,
             # Supplying even the current user/group makes Popen issue setuid
-            # and setgid. Inherit the service identity for both Popen and exec
-            # unless we have root privileges to drop (including real UID 0).
-            drop_identity=current_euid == 0 or os.getuid() == 0,
+            # and setgid. Root services inherit their IDs too, unless switching
+            # users or normalizing a mixed sudo identity.
+            drop_identity=0 in (current_uid, current_euid)
+            and (current_uid != current_euid or run_as_uid != current_euid),
         )
         if sudo_failure_output and proc.returncode != 0:
             return subprocess.CompletedProcess(
