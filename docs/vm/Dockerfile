@@ -4,7 +4,7 @@ COPY --from=distro /debian.erofs /tmp/debian.erofs
 RUN fsck.erofs --extract=/rootfs /tmp/debian.erofs
 
 FROM node:26-bookworm-slim AS node
-FROM ghcr.io/astral-sh/uv:0.13.5 AS uv
+FROM ghcr.io/astral-sh/uv:0.14.0 AS uv
 FROM scratch AS guest
 COPY --from=image-tools /rootfs/ /
 COPY --from=uv /uv /usr/local/bin/uv

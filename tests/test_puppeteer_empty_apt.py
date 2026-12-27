@@ -18,7 +18,7 @@ def test_stable_chrome_installs_system_dependencies_with_empty_apt_lists(
     repo = Path(__file__).resolve().parents[1]
     image = f"abxpkg-empty-apt-test:{uuid.uuid4().hex}"
     dockerfile = """
-FROM ghcr.io/astral-sh/uv:0.13.5 AS uv
+FROM ghcr.io/astral-sh/uv:0.14.0 AS uv
 FROM docker.io/library/node:24.22.1-trixie-slim
 COPY --from=uv /uv /usr/bin/uv
 RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends ca-certificates unzip sudo && useradd --uid 911 --create-home abxtest && rm -rf /var/lib/apt/lists/*
