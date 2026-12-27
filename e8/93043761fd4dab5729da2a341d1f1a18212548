@@ -1,0 +1,21 @@
+abxpkg/click_cli.py
+  s_5ec7e1aa914d69::t_2b0aa81c7db1d1 1504-1510,1514
+tests/test_cli.py
+  s_5ec7e1aa914d69::t_a64a2c37b5a831 4577-4608
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "e893043761fd4dab5729da2a341d1f1a18212548",
+  "prompts": {},
+  "sessions": {
+    "s_5ec7e1aa914d69": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a216fa-9135-7f82-9814-886f24937e1b",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Nick Sweeting <git@sweeting.me>"
+    }
+  }
+}
