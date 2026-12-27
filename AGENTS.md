@@ -5,7 +5,7 @@
 ## Shared Standards
 
 - Use `uv` and `uv run` for Python commands. Do not use system `python`, direct `.venv/bin/python`, or `pip` commands.
-- Prefer existing repo patterns, helper APIs, fixtures, scripts, and command surfaces.
+- Prefer existing repo patterns, helper APIs, fixtures, scripts, and CLI commands.
 - Keep edits focused and minimal. Do not add wrappers, shims, aliases, or extra abstraction layers unless the current code path requires them.
 - Do not weaken assertions, skip tests, xfail tests, or accept flaky behavior.
 - No mocks, monkeypatches, fakes, simulated handlers, fake binaries, fake providers, fake install processes, or direct shortcuts around user-facing flows.
@@ -13,7 +13,7 @@
 - Assertions must verify real correctness: exit codes, binary paths, versions, provider state, installed metadata, filesystem contents, env output, and side effects.
 - Start behavior fixes with a red failing test when a test is requested or practical.
 - Trace root causes from observed behavior. Do not paper over failures with retries, wider timeouts, broad fallbacks, or looser assertions.
-- Read `README.md` for the full provider, CLI, Python API, config, and release surface.
+- Read `README.md` for the `Binary` and `BinProvider` APIs, CLI commands, configuration, and release instructions.
 - Before changing `env`, path resolution or caching, read [the provider cache design](docs/provider-caching.md). It records the ownership, runtime and invalidation boundaries that previous fixes established.
 
 ## Development Setup

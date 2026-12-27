@@ -17,7 +17,7 @@ description: Use this when working on binary/package provider resolution, instal
 - Use real CLI commands, real providers, real installs, real subprocesses, real package metadata, and real files.
 - Do not mock, monkeypatch, fake, simulate, skip, xfail, or weaken tests.
 - Verify binary paths, versions, provider state, installed metadata, env output, filesystem contents, and side effects.
-- Read `README.md` for the full provider, CLI, Python API, config, and release surface.
+- Read `README.md` for the `Binary` and `BinProvider` APIs, CLI commands, configuration, and release instructions.
 
 ## Development Setup
 
