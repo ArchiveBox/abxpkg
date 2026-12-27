@@ -1,0 +1,45 @@
+.github/workflows/deploy-pages.yml
+  s_557010352b5004::t_f31df757cbb6ac 58
+.github/workflows/docs.yml
+  s_557010352b5004::t_a92c306d714feb 62
+.github/workflows/release-candidate.yml
+  s_557010352b5004::t_923d9a5845a32a 48
+.github/workflows/release.yml
+  s_557010352b5004::t_61e165464bc96e 103
+.github/workflows/tests.yml
+  s_557010352b5004::t_bd69e393998216 71,158,210,312
+docs/vm/Dockerfile
+  s_557010352b5004::t_cf79edb0ac3d56 7
+docs/vm/package-lock.json
+  s_557010352b5004::t_12b6e444f603c6 10,29-31,37
+docs/vm/package.json
+  s_557010352b5004::t_0441fa1e47d26c 10
+tests/test_puppeteer_empty_apt.py
+  s_557010352b5004::t_ba1f8f5f8caf96 21
+uv.lock
+  s_5ec7e1aa914d69::t_f30f43a66978ff 4-7,42-45,52-55,144,146-163,165,167,169,174,176-178,186,188-207,227,229,231,308-354,420,422,424,438,443-505,510,518,520,534,541,543,573,580,582,599,607,609,614,620,622,779-847,861,866,868,960,969-996,1001,1003,1005,1010,1012,1014,1019,1021,1023,1064,1066,1068,1073,1078,1080-1087,1101,1103,1105-1114,1137,1145,1147,1152,1157-1226,1231,1233,1235,1240,1255,1257,1326,1332,1334,1350,1355,1357,1362,1366,1369,1371,1388,1392,1394,1396,1401-1442,1505-1525,1539,1541,1543,1591,1596,1598,1603,1608,1610,1615,1617,1619,1633,1638,1640,1645,1647,1649
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "6500cb703f62c4bec34534f42ab7931024de5715",
+  "prompts": {},
+  "sessions": {
+    "s_557010352b5004": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a272de-befb-7641-b94a-9064172da766",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Nick Sweeting <git@sweeting.me>"
+    },
+    "s_5ec7e1aa914d69": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a216fa-9135-7f82-9814-886f24937e1b",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Nick Sweeting <git@sweeting.me>"
+    }
+  }
+}
