@@ -1,0 +1,20 @@
+tests/test_central_lib_dir.py
+  s_5322c8a721b9a7::t_170b34e576cddf 377-379,381,402-403
+  s_5322c8a721b9a7::t_b61b8cd764e84e 404-405
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "d6d845e42f84b01f6102a4b0446ebd824a784940",
+  "prompts": {},
+  "sessions": {
+    "s_5322c8a721b9a7": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2b4b2-f7a1-7e02-b74c-0356f28aa81f",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Nick Sweeting <git@sweeting.me>"
+    }
+  }
+}
