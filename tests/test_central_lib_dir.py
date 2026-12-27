@@ -374,8 +374,11 @@ class TestAbxPkgLibDir:
 
                 cargo = CargoProvider()
                 results["cargo"] = str(cargo.install_root)
+                # This test checks where Cargo installs the binary. Optimizing
+                # a throwaway build can exhaust the provider's install deadline
+                # on CPU-limited runners, even with every crate already cached.
                 cargo.get_provider_with_overrides(
-                    overrides={"loc": {"install_args": ["loc"]}},
+                    overrides={"loc": {"install_args": ["loc", "--debug"]}},
                 ).install("loc")
 
                 gem = GemProvider()
@@ -396,6 +399,10 @@ class TestAbxPkgLibDir:
             payload = json.loads(proc.stdout.strip().splitlines()[-1])
 
             assert Path(payload["lib_dir"]) == lib_dir.resolve()
+            loc = lib_dir / "cargo" / "bin" / "loc"
+            assert subprocess.check_output([loc, "--version"], text=True).startswith(
+                "loc ",
+            )
             for provider_name in (
                 "pip",
                 "uv",
