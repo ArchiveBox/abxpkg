@@ -730,7 +730,7 @@ assert 'packaging.requirements' not in sys.modules
         previous_cache_dir = os.environ.get("ABXPKG_UV_CACHE_DIR")
         cache_dir = tmp_path / "cache"
         os.environ["ABXPKG_UV_CACHE_DIR"] = str(cache_dir)
-        blocked_cache = cache_dir / "interpreter-v4"
+        blocked_cache = None
         try:
             provider = UvProvider(
                 install_root=tmp_path / "uv",
@@ -754,7 +754,9 @@ assert 'packaging.requirements' not in sys.modules
 
             # Model the actual inaccessible interpreter-cache subtree while
             # keeping the installed package and cache root readable/writable.
-            blocked_cache.mkdir(exist_ok=True)
+            # uv versions its interpreter cache. Block the directory the real
+            # installation created so the permission failure exercises that uv.
+            (blocked_cache,) = cache_dir.glob("interpreter-v*")
             blocked_cache.chmod(0o000)
             assert not os.access(blocked_cache, os.R_OK | os.W_OK | os.X_OK)
             installer = provider.INSTALLER_BINARY()
@@ -789,7 +791,7 @@ assert 'packaging.requirements' not in sys.modules
             assert reloaded.loaded_sha256 == installed.loaded_sha256
             assert stat.S_IMODE(blocked_cache.stat().st_mode) == 0o000
         finally:
-            if blocked_cache.exists():
+            if blocked_cache is not None and blocked_cache.exists():
                 blocked_cache.chmod(0o700)
             if previous_cache_dir is None:
                 os.environ.pop("ABXPKG_UV_CACHE_DIR", None)
