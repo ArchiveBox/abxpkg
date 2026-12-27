@@ -1,0 +1,21 @@
+AGENTS.md
+  s_5322c8a721b9a7::t_18714f03667845 8,16
+skills/abxpkg/SKILL.md
+  s_5322c8a721b9a7::t_522a23d2c6851b 20
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "d21c2fbe06e6c6641977830c855cf3aae48c3fc7",
+  "prompts": {},
+  "sessions": {
+    "s_5322c8a721b9a7": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2b4b2-f7a1-7e02-b74c-0356f28aa81f",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Nick Sweeting <git@sweeting.me>"
+    }
+  }
+}
