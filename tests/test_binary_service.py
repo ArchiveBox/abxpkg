@@ -1564,3 +1564,28 @@ def test_binary_service_installs_real_pip_binary_from_request(tmp_path: Path) ->
     assert event.binprovider == "pip"
     assert event.env.get("VIRTUAL_ENV")
     assert "PYTHONPATH" in event.env
+
+
+def test_file_cache_checks_request_and_launcher(tmp_path: Path):
+    from abxpkg.binary_service import BinaryRequestEvent, JSONFileBinaryCacheBackend
+
+    installed = _real_python_binary(tmp_path)
+    assert installed.loaded_abspath
+    path = tmp_path / "python"
+    path.symlink_to(installed.loaded_abspath)
+    binary = installed.model_copy(update={"loaded_abspath": path})
+    request = BinaryRequestEvent(name="python", lib_dir=tmp_path)
+    backend = JSONFileBinaryCacheBackend(tmp_path / "binary-cache.json")
+    backend.set(request, binary)
+    assert backend.get(request) is not None
+    for change in (
+        {"binproviders": "uv"},
+        {"lib_dir": tmp_path / "other"},
+        {"min_version": "3.12"},
+        {"base_env": {"PATH": str(tmp_path)}},
+        {"no_cache": True},
+    ):
+        assert backend.get(request.model_copy(update=change)) is None
+    path.unlink()
+    path.symlink_to(Path("/bin/sh").resolve())
+    assert backend.get(request) is None

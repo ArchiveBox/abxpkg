@@ -765,13 +765,12 @@ def _fingerprints_match(
         current_mtime_ns = current.get("mtime_ns")
         if not isinstance(current_mtime_ns, int):
             return False
-        # OCI/tar exports discard subseconds. Keep exact public metadata, but
-        # compare cache timestamps at the precision those filesystems preserve.
-        precision = 1 if exact_timestamps else 1_000_000_000
-        if {**fingerprint, "mtime_ns": mtime_ns // precision} != {
-            **current,
-            "mtime_ns": current_mtime_ns // precision,
-        }:
+        # OCI/tar can truncate a captured timestamp to whole seconds.
+        # Preserve precision otherwise, including same-size edits in a second
+        # and edits made after restoring an image with rounded timestamps.
+        if not exact_timestamps and current_mtime_ns % 1_000_000_000 == 0:
+            mtime_ns -= mtime_ns % 1_000_000_000
+        if {**fingerprint, "mtime_ns": mtime_ns} != current:
             return False
     return True
 

@@ -70,3 +70,16 @@ def test_resolution_memo_preserves_symlink_parent_semantics(tmp_path):
     path = str(alias / ".." / "metadata.py")
     assert _realpath(path, {}) == os.path.realpath(path)
     assert _realpath(path, {}) == str((actual / "metadata.py").resolve())
+
+
+def test_same_second_changes_invalidate_precise_fingerprints(tmp_path):
+    path = tmp_path / "metadata.py"
+    shutil.copyfile(__file__, path)
+    first = 1_700_000_000_123_456_789
+    os.utime(path, ns=(first, first))
+    provider = EnvProvider()
+    before = provider._fingerprint_paths([path])
+    later = first + 200_000_000
+    os.utime(path, ns=(later, later))
+    assert not _fingerprints_match(before)
+    assert not _fingerprints_match(before, provider._fingerprint_paths([path]))

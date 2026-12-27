@@ -1823,13 +1823,8 @@ class BinProvider(BaseModel):
         fingerprints = self._fingerprint_paths(fingerprint_paths)
         if fingerprints is None:
             return None
-        # Plans carry validation only, so rebuilding one after OCI export must
-        # not rewrite its cache solely because subsecond precision disappeared.
-        if exec_abspath is not None:
-            for fingerprint in fingerprints:
-                fingerprint["mtime_ns"] = (
-                    fingerprint["mtime_ns"] // 1_000_000_000 * 1_000_000_000
-                )
+        # Retain the original precision. The reader accounts for OCI
+        # truncation only when the installed timestamp actually lost it.
         return {
             "version": 8 if target_pw_record is not None else 7,
             **(

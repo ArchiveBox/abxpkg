@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import os
 from copy import deepcopy
@@ -140,9 +141,48 @@ class JSONFileBinaryCacheBackend:
         )
         pending_path.replace(self.path)
 
+    @staticmethod
+    def _request_key(request: BinaryRequestEvent) -> str:
+        from .config import binary_request_cache_key
+
+        # This backend stores an entire resolved environment. A name alone
+        # cannot distinguish roots, provider choices or the caller's PATH.
+        env = os.environ if request.base_env is None else request.base_env
+        key = binary_request_cache_key(
+            request.model_dump(include=_REQUEST_PROJECTION_FIELDS, mode="json"),
+            default_provider_names=_provider_names(request.binproviders),
+            env=env,
+        )
+        context = (
+            key,
+            request.lib_dir,
+            os.geteuid(),
+            dict(env),
+            request.extra_env,
+        )
+        return hashlib.sha256(
+            json.dumps(context, default=str, sort_keys=True).encode(),
+        ).hexdigest()
+
     def get(self, request: BinaryRequestEvent) -> Binary | None:
+        from .config import _fingerprints_match
+
+        if request.no_cache or request.dry_run:
+            return None
         cached = self._read().get(request.name)
-        if cached is None:
+        if not isinstance(cached, dict) or cached.pop(
+            "request_key",
+            None,
+        ) != self._request_key(request):
+            return None
+        # A launcher can still exist after its symlink target has changed.
+        path = cached.get("loaded_abspath")
+        fingerprints = cached.pop("fingerprint", None)
+        if (
+            not isinstance(path, str)
+            or not _fingerprints_match(fingerprints)
+            or os.path.realpath(path) != fingerprints[0]["path"]
+        ):
             return None
         provider_names = _provider_names(cached.pop("binproviders", "env"))
         loaded_provider_name = cached.pop("loaded_binprovider", "")
@@ -176,7 +216,19 @@ class JSONFileBinaryCacheBackend:
         cached["loaded_binprovider"] = (
             str(binary.loaded_binprovider.name) if binary.loaded_binprovider else ""
         )
-        contents[request.name if request is not None else binary.name] = cached
+        request = request or BinaryRequestEvent(name=binary.name)
+        if (
+            request.no_cache
+            or request.dry_run
+            or not binary.loaded_binprovider
+            or not binary.loaded_abspath
+        ):
+            return
+        cached["request_key"] = self._request_key(request)
+        cached["fingerprint"] = binary.loaded_binprovider._fingerprint_paths(
+            [Path(binary.loaded_abspath)],
+        )
+        contents[request.name] = cached
         self._write(contents)
 
     def invalidate(
@@ -373,11 +425,24 @@ class BinaryCacheService:
         self.bus.on(BinaryRequestEvent, self.on_BinaryRequestEvent)
         self.bus.on(BinaryEvent, self.on_BinaryEvent)
 
+    def _cache_request(self, event: BinaryRequestEvent) -> BinaryRequestEvent:
+        # Cache reads and writes must see the same effective environment,
+        # including service defaults and an explicitly empty caller environment.
+        if self.base_env is None and not self.extra_env:
+            return event
+        return event.model_copy(
+            update={
+                "base_env": self.base_env if event.base_env is None else event.base_env,
+                "extra_env": {**(self.extra_env or {}), **(event.extra_env or {})},
+            },
+        )
+
     async def on_BinaryRequestEvent(self, event: BinaryRequestEvent) -> str | None:
-        if event.no_cache:
+        if event.no_cache or event.dry_run:
             return None
 
-        cached = await _maybe_await(self.backend.get(event))
+        request = self._cache_request(event)
+        cached = await _maybe_await(self.backend.get(request))
         if cached is None:
             return None
         if not isinstance(cached, Binary):
@@ -387,7 +452,7 @@ class BinaryCacheService:
         if invalid_reason:
             invalidate = getattr(self.backend, "invalidate", None)
             if invalidate is not None:
-                await _maybe_await(invalidate(event, cached, invalid_reason))
+                await _maybe_await(invalidate(request, cached, invalid_reason))
             return None
 
         binary_event = _binary_event_from_binary(
@@ -396,13 +461,13 @@ class BinaryCacheService:
             description=event.description or cached.description,
             binproviders=",".join(_provider_names(event.binproviders)),
             overrides=dict(event.overrides or cached.overrides or {}),
-            base_env=event.base_env or self.base_env,
-            extra_env={**dict(self.extra_env or {}), **dict(event.extra_env or {})},
+            base_env=request.base_env,
+            extra_env=request.extra_env,
         )
         _cache_request_projection(
             event,
             cached,
-            env=event.base_env or self.base_env,
+            env=request.base_env,
         )
         await event.emit(binary_event).now()
         return binary_event.abspath
@@ -414,8 +479,12 @@ class BinaryCacheService:
             future=False,
             where=lambda candidate: self.bus.event_is_child_of(event, candidate),
         )
-        request = request if isinstance(request, BinaryRequestEvent) else None
-        if request is not None and request.no_cache:
+        request = (
+            self._cache_request(request)
+            if isinstance(request, BinaryRequestEvent)
+            else None
+        )
+        if request is not None and (request.no_cache or request.dry_run):
             return
         binary = _binary_from_event(event)
         await _maybe_await(self.backend.set(request, binary))
