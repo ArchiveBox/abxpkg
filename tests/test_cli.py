@@ -4574,6 +4574,38 @@ def test_run_script_dependency_provider_path_is_available_inside_script(tmp_path
     assert "black" in proc.stdout.lower()
 
 
+def test_run_script_resolves_node_library_with_matching_python_package(tmp_path):
+    # Playwright also ships a Python package and command in the test venv.
+    # Only the JS library can satisfy require(), on both cold and warm runs.
+    import playwright
+
+    assert Path(playwright.__file__).is_file()
+    script = tmp_path / "playwright.js"
+    script.write_text(
+        "// /// script\n"
+        "// [[dependencies]]\n"
+        '// name = "playwright"\n'
+        '// binproviders = ["env", "pnpm"]\n'
+        "// [dependencies.overrides.env]\n"
+        '// library_names = ["playwright"]\n'
+        "// [dependencies.overrides.pnpm]\n"
+        '// install_args = ["playwright@1.66.1"]\n'
+        "// ///\n"
+        "console.log(require('playwright').chromium.name());\n",
+    )
+    for _ in range(2):
+        result = _run_abxpkg_cli(
+            f"--lib={tmp_path / 'lib'}",
+            "run",
+            "--script",
+            "--install",
+            "node",
+            str(script),
+        )
+        assert result.returncode == 0, result.stderr
+        assert result.stdout.strip() == "chromium"
+
+
 def test_run_script_applies_install_args_to_side_dependency(tmp_path):
     """Shebang metadata should configure non-interpreter dependencies fully."""
 

@@ -1501,11 +1501,17 @@ def resolve_script_runtime_binary(
             update_before_run=True,
         )
         return binary
-    for provider_name in options.provider_names:
+    # Binary.load probes in order, but env needs the other library providers
+    # to distinguish Node modules (env,pnpm) from same-named Python imports
+    # such as Playwright in the active venv. Keep ordinary CLI probes isolated.
+    provider_groups = [[name] for name in options.provider_names]
+    if (options.overrides or {}).get("env", {}).get("library_names"):
+        provider_groups = [options.provider_names]
+    for provider_names in provider_groups:
         try:
             binary, _ = resolve_runtime_binary(
                 binary_name,
-                options=replace(options, provider_names=[provider_name]),
+                options=replace(options, provider_names=provider_names),
                 install_before_run=False,
                 update_before_run=False,
             )
