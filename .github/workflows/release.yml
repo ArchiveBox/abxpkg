@@ -10,6 +10,9 @@ on:
 permissions: {}
 
 env:
+  # Use a separate key pair to identify AWS activity from this repository.
+  AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID_ABXPKG }}
+  AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY_ABXPKG }}
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: 'true'
   RELEASE_SHA: ${{ github.event.workflow_run.head_sha }}
 
@@ -144,4 +147,6 @@ jobs:
       upstream_artifact_name: abxpkg-dist-${{ github.event.workflow_run.head_sha }}
       upstream_run_id: ${{ needs.candidate.outputs.candidate_run_id }}
     secrets:
+      AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID_ABXPKG }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY_ABXPKG }}
       release_token: ${{ secrets.RELEASE_GH_TOKEN }}
