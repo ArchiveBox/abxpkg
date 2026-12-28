@@ -11,13 +11,9 @@ description: Use this when working on binary/package provider resolution, instal
 
 ## Shared Rules
 
-- Keep this repo on branch `main`.
-- Use `uv` and `uv run` for Python commands.
-- Do not use system `python`, direct `.venv/bin/python`, or `pip` commands.
-- Use real CLI commands, real providers, real installs, real subprocesses, real package metadata, and real files.
-- Do not mock, monkeypatch, fake, simulate, skip, xfail, or weaken tests.
-- Verify binary paths, versions, provider state, installed metadata, env output, filesystem contents, and side effects.
-- Read `README.md` for the `Binary` and `BinProvider` APIs, CLI commands, configuration, and release instructions.
+Before starting, read and follow the full `AGENTS.md` in this repo’s root.
+
+For callers, see [abx-plugins](https://github.com/ArchiveBox/abx-plugins/blob/main/skills/abx-plugins/SKILL.md) for binary declarations and [abx-dl](https://github.com/ArchiveBox/abx-dl/blob/main/skills/abx-dl/SKILL.md) for installation through the CLI.
 
 ## Development Setup
 
@@ -49,7 +45,6 @@ uv run abx yt-dlp --help
 ## Verification
 
 Run `uv run pytest tests/test_chromewebstoreprovider.py -q` for targeted provider
-verification. Keep test invocations inline so documentation checks do not
-recursively rerun the test suite.
+verification.
 
 Provider-specific logic belongs in provider classes. Shared provider infrastructure should stay provider-agnostic.
