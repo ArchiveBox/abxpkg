@@ -2140,6 +2140,8 @@ def _prepare_script_execution(
     install_missing: bool = True,
 ) -> tuple[Binary, dict[str, Any]]:
     """Resolve one dependency-aware script and cache its exact exec plan."""
+    # A launcher symlink must use the same adjacent manifests as cached runs.
+    script_path = script_path.expanduser().resolve(strict=False)
     if not script_path.is_file():
         raise click.ClickException(f"abxpkg: script not found: {script_path}")
 

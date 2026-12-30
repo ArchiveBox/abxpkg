@@ -6003,8 +6003,11 @@ def test_run_script_deps_from_uses_real_node_python_and_puppeteer(tmp_path):
 
     # The same script must be able to start without provisioning packages
     # and then resolve both dependency lists when it is enabled.
+    launcher = tmp_path / "bin" / script.name
+    launcher.parent.mkdir(exist_ok=True)
+    launcher.symlink_to(script)
     disabled = _run_cli(
-        script,
+        launcher,
         env_overrides={"ABXPKG_LIB_DIR": str(lib), "HOOK_ENABLED": "false"},
     )
     assert disabled.returncode == 0, disabled.stderr

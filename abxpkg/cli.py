@@ -308,7 +308,8 @@ def _deps_from_config_specs(
             if prop.get("type") == "boolean":
                 names = [key, *prop.get("x-aliases", [])]
                 value = next(
-                    (values[k] for k in names if k in values), prop.get("default")
+                    (values[k] for k in names if k in values),
+                    prop.get("default"),
                 )
                 disabled = str(value).strip().lower() in {"false", "0", "no", "off"}
     for raw_spec_group in raw_specs:
