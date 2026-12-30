@@ -27,6 +27,19 @@ from abxpkg.exceptions import (
 
 
 class TestBinary:
+    def test_loaded_binary_json_round_trip_without_runtime_providers(self):
+        binary = Binary(name="python3", binproviders=[EnvProvider()]).load()
+        # A Django SchemaField stores the binary without its process-local providers.
+        data = binary.model_dump_json(
+            exclude={"binproviders", "loaded_binprovider"},
+            exclude_computed_fields=True,
+        )
+        restored = Binary.model_validate_json(data)
+        assert isinstance(restored.binproviders[0], EnvProvider)
+        assert restored.loaded_abspath == binary.loaded_abspath
+        assert restored.loaded_version == binary.loaded_version
+        assert restored.exec(cmd=["--version"]).returncode == 0
+
     @pytest.mark.parametrize("managed", [False, True])
     def test_explicit_executable_never_uses_a_path_collision(self, tmp_path, managed):
         executable = tmp_path / "private bin" / "python3"

@@ -270,6 +270,22 @@ jobs:
           ln -sT "$UV_PROJECT_ENVIRONMENT" .venv
         fi
 
+    - name: Install Chromium runtime libraries
+      if: runner.os == 'Linux' && contains(fromJSON('["puppeteerprovider","puppeteer_cache_failure","npmprovider"]'), matrix.test.name)
+      run: |
+        # These tests execute Puppeteer downloads with --version. A fresh
+        # runner can lack shared libraries even for ChromeDriver. Install
+        # just those dependencies so the tests still bootstrap the browser.
+        uv run --no-sync python - <<'PY'
+        from abxpkg import AptProvider
+
+        AptProvider().default_install_handler("libnss3", install_args=[
+            "libnss3", "libatk-bridge2.0-0t64", "libcups2t64", "libxkbcommon0",
+            "libasound2t64", "libgbm1", "libxcomposite1", "libxdamage1",
+            "libxfixes3", "libxrandr2", "libpangocairo-1.0-0",
+        ])
+        PY
+
     - name: Run discovered test file
       env:
         TEST_PATH: ${{ matrix.test.path }}

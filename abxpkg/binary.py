@@ -63,6 +63,10 @@ class Binary(ShallowBinary):
 
     binproviders: list[InstanceOf[BinProvider]] = Field(  # ty: ignore[invalid-assignment] https://github.com/astral-sh/ty/issues/2403
         default_factory=lambda: [DEFAULT_PROVIDER],
+        # EnvProvider has already validated the default. Revalidating that
+        # Python object in JSON mode rejects its Path-valued install_root.
+        # Explicit provider lists still go through InstanceOf validation.
+        validate_default=False,
     )
     overrides: BinaryOverrides = Field(default_factory=dict)
 
@@ -127,8 +131,11 @@ class Binary(ShallowBinary):
         return self
 
     @field_validator("loaded_abspath", mode="before")
-    def parse_abspath(cls, value: Any) -> HostBinPath | None:
-        return bin_abspath(value) if value else None
+    def parse_abspath(cls, value: Any) -> str | None:
+        # Pydantic's JSON path validator needs a string even when a launcher
+        # was resolved here. HostBinPath validates it and returns a Path.
+        path = bin_abspath(value) if value else None
+        return str(path) if path else None
 
     @field_validator("loaded_version", mode="before")
     def parse_version(cls, value: Any) -> SemVer | None:
