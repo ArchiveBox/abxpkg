@@ -123,6 +123,13 @@ def build_matrix(test_paths: list[Path]) -> list[dict[str, object]]:
         return durations.get(entry["path"], 60)
 
     matrix.sort(key=test_seconds, reverse=True)
+    # A busy local runner queues its next file. Keep long installs on hosted
+    # CPUs so they cannot wait behind other repos and then delay the release.
+    # Only eligible files count toward the shared action's job budget.
+    budget = int(os.environ.get("UGNAS_CI_MAX_JOBS", "0"))
+    eligible = [entry for entry in matrix if entry["local"]]
+    for entry in eligible[: max(0, len(eligible) - budget)]:
+        entry["local"] = False
     return matrix
 
 

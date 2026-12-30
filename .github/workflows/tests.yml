@@ -34,7 +34,7 @@ jobs:
     needs: discover-tests
     if: ${{ !cancelled() && github.event_name != 'schedule' && inputs.platform != 'macos' }}
     # The protected downloads below require a local worker. Queue behind busy
-    # workers even when the ordinary test matrix has no idle slots to use.
+    # workers independently of the ordinary test matrix's job budget.
     runs-on: >-
       ${{ github.repository == 'ArchiveBox/abxpkg' && github.ref == 'refs/heads/main' &&
           (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
@@ -141,6 +141,7 @@ jobs:
       uses: ArchiveBox/monorepo/.github/actions/select-ci-runner@main
       with:
         github-token: ${{ secrets.RUNNER_STATUS_TOKEN }}
+        max-jobs: ${{ vars.UGNAS_CI_MAX_JOBS }}
 
     - &proxy
       name: Set up archivebox-proxy
@@ -167,6 +168,7 @@ jobs:
       env:
         CI_TEST_PLATFORM: ${{ steps.gate.outputs.platform }}
         LOCAL_CI_ONLINE_RUNNERS: ${{ steps.runner.outputs.online-runners || 0 }}
+        UGNAS_CI_MAX_JOBS: ${{ steps.runner.outputs.local-jobs || 0 }}
       run: |
         uv run --no-project python .github/test_ci_test_matrix.py
         uv run --no-project python .github/ci_test_matrix.py >> "$GITHUB_OUTPUT"
@@ -221,21 +223,14 @@ jobs:
         go-version: '1.25.0'
         cache: false
 
-    # Run one clean install per matrix through the same CI proxy.
-    - name: Cache Python wheels
-      if: strategy.job-index != 0 && runner.environment == 'github-hosted'
-      uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-      with:
-        path: ${{ runner.temp }}/uv-cache
-        key: uv-sync-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.python.outputs.python-version }}-${{ hashFiles('uv.lock') }}
-        restore-keys: uv-sync-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.python.outputs.python-version }}-
-
     - name: Install locked dependencies
       env:
         CI_RUNNER_ENVIRONMENT: ${{ runner.environment }}
         CI_PYTHON: ${{ steps.python.outputs.python-version }}
-        UV_NO_CACHE: ${{ strategy.job-index == 0 && '1' || '0' }}
-        UV_CACHE_DIR: ${{ runner.temp }}/uv-cache
+        # Restoring uv's expanded Ansible tree on macOS took longer than a
+        # clean sync, and parallel misses all tried to save the same key.
+        # Keep a clean install even when the first job runs locally.
+        UV_NO_CACHE: ${{ (runner.environment == 'github-hosted' || strategy.job-index == 0) && '1' || '0' }}
       run: |
         echo "ABXPKG_LIB_DIR=$RUNNER_TEMP/abxpkg-tests-${{ github.run_id }}-${{ matrix.test.name }}" >> "$GITHUB_ENV"
         # Checkout and job cleanup both delete the Ansible dependency tree.
