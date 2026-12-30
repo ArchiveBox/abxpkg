@@ -14,6 +14,7 @@ from importlib.metadata import distributions
 
 import pytest
 import abxbus
+from rich.text import Text
 
 from abxpkg import Binary, EnvProvider, NodeProvider
 from abxpkg.semver import SemVer
@@ -119,12 +120,14 @@ asyncio.run(main())
             text=True,
         )
         assert result.returncode == 1, result.stderr
-        assert "installed for Python 3.13" in result.stderr
-        assert "running Python 3.14" in result.stderr
-        assert "abxpkg install --binproviders=uv cowsay" in result.stderr
+        # Rich highlights individual flags even in captured GitHub Actions output.
+        stderr = Text.from_ansi(result.stderr).plain
+        assert "installed for Python 3.13" in stderr
+        assert "running Python 3.14" in stderr
+        assert "abxpkg install --binproviders=uv cowsay" in stderr
         if action == "run":
-            assert f"--lib {tmp_path / 'lib'}" in result.stderr
-        assert "ERRORS={}" not in result.stderr
+            assert f"--lib {tmp_path / 'lib'}" in stderr
+        assert "ERRORS={}" not in stderr
 
     # A pinned command can't be reinstalled. Report both failures when env
     # rejects its version too, and neither if env can run it.
