@@ -286,6 +286,7 @@ def _deps_from_config_specs(
     base_path: str | os.PathLike[str],
     lib_dir: str | os.PathLike[str],
     env: Mapping[str, str] | None = None,
+    script_runtime: str | None = None,
 ) -> list[Any]:
     from pathlib import Path
 
@@ -294,6 +295,23 @@ def _deps_from_config_specs(
         key: str(value) for key, value in (os.environ if env is None else env).items()
     }
     values["ABXPKG_LIB_DIR"] = os.fspath(lib_dir)
+    # A script can borrow another directory's dependency list. Its own
+    # manifest decides whether to run, even when the borrowed list is enabled.
+    # Keep the interpreter so the script can report its normal skipped result.
+    disabled = False
+    manifest = Path(base_path) / "config.json"
+    if script_runtime and any(raw_specs) and manifest.is_file():
+        config = json.loads(manifest.read_text())
+        if isinstance(config, dict) and config.get("name"):
+            key = f"{config['name'].upper()}_ENABLED"
+            prop = config.get("properties", {}).get(key, {})
+            if prop.get("type") == "boolean":
+                names = [key, *prop.get("x-aliases", [])]
+                value = next(
+                    (values[k] for k in names if k in values),
+                    prop.get("default"),
+                )
+                disabled = str(value).strip().lower() in {"false", "0", "no", "off"}
     for raw_spec_group in raw_specs:
         for raw_spec in str(raw_spec_group or "").split(","):
             spec = raw_spec.strip()
@@ -341,6 +359,15 @@ def _deps_from_config_specs(
                             str,
                         ):
                             expanded["_abxpkg_declared_name"] = prop["default"]
+                if disabled:
+                    if isinstance(expanded, dict):
+                        if script_runtime not in (
+                            expanded.get("name"),
+                            expanded.get("_abxpkg_declared_name"),
+                        ):
+                            continue
+                    elif expanded != script_runtime:
+                        continue
                 deps.append(expanded)
     return deps
 
@@ -370,6 +397,7 @@ def _script_cache_context(
             base_path=resolved_script.parent,
             lib_dir=options.lib_dir,
             env=env,
+            script_runtime=binary_name,
         )
     except (OSError, KeyError, json.JSONDecodeError):
         return None
@@ -999,6 +1027,7 @@ def _cached_script_target(
             base_path=os.path.dirname(os.path.realpath(script_path)),
             lib_dir=lib_dir,
             env=env,
+            script_runtime=binary_name,
         ),
     ]
     return _cached_script_requests_target(
