@@ -5883,6 +5883,8 @@ def test_run_script_deps_from_uses_real_node_python_and_puppeteer(tmp_path):
     config.write_text(
         json.dumps(
             {
+                "name": "hook",
+                "properties": {"HOOK_ENABLED": {"type": "boolean", "default": True}},
                 "required_binaries": [
                     {
                         "name": "puppeteer",
@@ -5909,6 +5911,10 @@ def test_run_script_deps_from_uses_real_node_python_and_puppeteer(tmp_path):
         "// /// script\n"
         "// ///\n"
         "\n"
+        "if (process.env.HOOK_ENABLED === 'false') {\n"
+        "  console.log(process.env.NODE_BINARY);\n"
+        "  process.exit(0);\n"
+        "}\n"
         "const startedAtMs = Date.now();\n"
         "const childProcess = require('child_process');\n"
         "const fs = require('fs');\n"
@@ -5995,6 +6001,15 @@ def test_run_script_deps_from_uses_real_node_python_and_puppeteer(tmp_path):
 
     import asyncio
 
+    # The same script must be able to start without provisioning packages
+    # and then resolve both dependency lists when it is enabled.
+    disabled = _run_cli(
+        script,
+        env_overrides={"ABXPKG_LIB_DIR": str(lib), "HOOK_ENABLED": "false"},
+    )
+    assert disabled.returncode == 0, disabled.stderr
+    assert Path(disabled.stdout.strip()).is_file()
+    assert not install_root.exists()
     asyncio.run(resolve_hook_dependencies())
     proc = _run_cli(
         script,

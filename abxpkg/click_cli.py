@@ -2194,6 +2194,7 @@ def _prepare_script_execution(
             deps_from,
             base_path=script_path.parent,
             lib_dir=run_options.lib_dir,
+            script_runtime=binary_name,
         ),
     ]
     for dep in dependencies:
