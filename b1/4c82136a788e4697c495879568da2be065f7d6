@@ -1,0 +1,19 @@
+tests/test_binary_service.py
+  s_94b60963166e6e::t_04d46419e0dabf 17,123-127,129-130
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "b14c82136a788e4697c495879568da2be065f7d6",
+  "prompts": {},
+  "sessions": {
+    "s_94b60963166e6e": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2bdd6-d92a-7a51-bd9c-c9e0f486305b",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Nick Sweeting <git@sweeting.me>"
+    }
+  }
+}
