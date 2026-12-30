@@ -11,7 +11,7 @@ class MatrixTests(unittest.TestCase):
     def test_linux_job_budget_and_scheduled_mac_assignments(self):
         root = Path(__file__).resolve().parents[1]
         durations = json.loads(
-            Path(__file__).with_name("ci_test_durations.json").read_text()
+            Path(__file__).with_name("ci_test_durations.json").read_text(),
         )
         files = sorted(root.glob("tests/test_*.py"))
         ordinary = [
@@ -41,7 +41,9 @@ class MatrixTests(unittest.TestCase):
                 (100, 100),
             ):
                 with self.subTest(
-                    platform=platform, online_runners=online_runners, budget=budget
+                    platform=platform,
+                    online_runners=online_runners,
+                    budget=budget,
                 ):
                     result = subprocess.run(
                         [

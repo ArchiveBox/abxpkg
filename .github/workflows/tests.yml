@@ -32,7 +32,7 @@ concurrency:
 jobs:
   precheck:
     needs: discover-tests
-    if: ${{ !cancelled() && github.event_name != 'schedule' && inputs.platform != 'macos' }}
+    if: needs.discover-tests.outputs.run_tests == 'true' && needs.discover-tests.outputs.platform == 'linux'
     # The protected downloads below require a local worker. Queue behind busy
     # workers independently of the ordinary test matrix's job budget.
     runs-on: >-
@@ -114,35 +114,6 @@ jobs:
       scheduled_key: ${{ steps.changes.outputs.key }}
 
     steps:
-    - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-
-    - name: Check scheduled macOS inputs
-      id: changes
-      if: github.event_name == 'schedule' || inputs.platform == 'macos'
-      uses: ArchiveBox/monorepo/.github/actions/changed-scheduled-inputs@main
-
-    - name: Select coverage cadence
-      id: gate
-      env:
-        MACOS: ${{ github.event_name == 'schedule' || inputs.platform == 'macos' }}
-        CHANGED: ${{ steps.changes.outputs.changed }}
-      run: |
-        if [[ "$MACOS" == true ]]; then
-          echo 'platform=macos' >> "$GITHUB_OUTPUT"
-          echo "run_tests=$CHANGED" >> "$GITHUB_OUTPUT"
-        else
-          echo 'platform=linux' >> "$GITHUB_OUTPUT"
-          echo 'run_tests=true' >> "$GITHUB_OUTPUT"
-        fi
-
-    - name: Select available CI capacity
-      id: runner
-      if: steps.gate.outputs.run_tests == 'true' && steps.gate.outputs.platform == 'linux' && vars.UGNAS_CI_ENABLED != 'false' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
-      uses: ArchiveBox/monorepo/.github/actions/select-ci-runner@main
-      with:
-        github-token: ${{ secrets.RUNNER_STATUS_TOKEN }}
-        max-jobs: ${{ vars.UGNAS_CI_MAX_JOBS }}
-
     - &proxy
       name: Set up archivebox-proxy
       if: >-
@@ -155,6 +126,48 @@ jobs:
         tailscale-tags: ${{ vars.ARCHIVEBOX_PROXY_TAILSCALE_TAGS }}
         tailscale-client-id: ${{ vars.ARCHIVEBOX_PROXY_TAILSCALE_CLIENT_ID }}
         tailscale-audience: ${{ vars.ARCHIVEBOX_PROXY_TAILSCALE_AUDIENCE }}
+
+    - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+
+    # The release workflow owns the version bump. Wait for its replacement
+    # push instead of making the candidate queue behind cancelled installs.
+    - id: version
+      if: github.event_name == 'push'
+      uses: ArchiveBox/monorepo/.github/actions/prepare-release-version@main
+      with:
+        package: abxpkg
+        branch: main
+        tag-prefix: v
+        version-scheme: patch
+        plan-only: "true"
+
+    - name: Check scheduled macOS inputs
+      id: changes
+      if: github.event_name == 'schedule' || inputs.platform == 'macos'
+      uses: ArchiveBox/monorepo/.github/actions/changed-scheduled-inputs@main
+
+    - name: Select coverage cadence
+      id: gate
+      env:
+        VERSION_READY: ${{ github.event_name != 'push' || steps.version.outputs.action == 'ready' || steps.version.outputs.action == 'reserve' }}
+        MACOS: ${{ github.event_name == 'schedule' || inputs.platform == 'macos' }}
+        CHANGED: ${{ steps.changes.outputs.changed }}
+      run: |
+        if [[ "$MACOS" == true ]]; then
+          echo 'platform=macos' >> "$GITHUB_OUTPUT"
+          echo "run_tests=$CHANGED" >> "$GITHUB_OUTPUT"
+        else
+          echo 'platform=linux' >> "$GITHUB_OUTPUT"
+          echo "run_tests=$VERSION_READY" >> "$GITHUB_OUTPUT"
+        fi
+
+    - name: Select available CI capacity
+      id: runner
+      if: steps.gate.outputs.run_tests == 'true' && steps.gate.outputs.platform == 'linux' && vars.UGNAS_CI_ENABLED != 'false' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
+      uses: ArchiveBox/monorepo/.github/actions/select-ci-runner@main
+      with:
+        github-token: ${{ secrets.RUNNER_STATUS_TOKEN }}
+        max-jobs: ${{ vars.UGNAS_CI_MAX_JOBS }}
 
     - name: Install uv
       uses: astral-sh/setup-uv@cec208311dfd045dd5311c1add060b2062131d57 # v8.0.0
@@ -223,14 +236,25 @@ jobs:
         go-version: '1.25.0'
         cache: false
 
+    # An uncached Linux sync took up to 35s under load. Keep these
+    # wheels near hosted jobs instead of repeatedly streaming from Lime.
+    - name: Cache Python wheels
+      if: strategy.job-index != 0 && runner.environment == 'github-hosted' && runner.os == 'Linux'
+      uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      with:
+        path: ${{ runner.temp }}/uv-cache
+        key: uv-sync-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.python.outputs.python-version }}-${{ hashFiles('uv.lock') }}
+        restore-keys: uv-sync-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.python.outputs.python-version }}-
+
     - name: Install locked dependencies
       env:
         CI_RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        UV_CACHE_DIR: ${{ runner.temp }}/uv-cache
         CI_PYTHON: ${{ steps.python.outputs.python-version }}
         # Restoring uv's expanded Ansible tree on macOS took longer than a
         # clean sync, and parallel misses all tried to save the same key.
         # Keep a clean install even when the first job runs locally.
-        UV_NO_CACHE: ${{ (runner.environment == 'github-hosted' || strategy.job-index == 0) && '1' || '0' }}
+        UV_NO_CACHE: ${{ (runner.os == 'macOS' || strategy.job-index == 0) && '1' || '0' }}
       run: |
         echo "ABXPKG_LIB_DIR=$RUNNER_TEMP/abxpkg-tests-${{ github.run_id }}-${{ matrix.test.name }}" >> "$GITHUB_ENV"
         # Checkout and job cleanup both delete the Ansible dependency tree.
@@ -249,7 +273,9 @@ jobs:
     - name: Run discovered test file
       env:
         TEST_PATH: ${{ matrix.test.path }}
-        TEST_WORKERS: ${{ matrix.test.name == 'cli' && !matrix.test.local && matrix.test.os_name == 'linux' && 4 || 0 }}
+        # Keep pnpm installs at two workers to bound simultaneous registry
+        # requests. Each case owns its install root, including bootstrap tests.
+        TEST_WORKERS: ${{ !matrix.test.local && matrix.test.os_name == 'linux' && (matrix.test.name == 'cli' && 4 || matrix.test.name == 'pnpmprovider' && 2) || 0 }}
       run: |
         if [[ -r "${GIT_SSL_CAINFO:-}" && -r "${ARCHIVEBOX_PROXY_CA_CERT:-}" ]]; then
           # The installer clones successfully, then brew update clears
@@ -274,7 +300,7 @@ jobs:
           export NIX_CONFIG="${NIX_CONFIG:+$NIX_CONFIG$'\n'}ssl-cert-file = $SSL_CERT_FILE"
           export NIX_INSTALLER_SSL_CERT_FILE="$SSL_CERT_FILE"
         fi
-        if [[ "$TEST_WORKERS" != 0 ]]; then
+        if [[ "$TEST_PATH" == tests/test_cli.py && "$TEST_WORKERS" != 0 ]]; then
           # These CLI tests measure sub-100ms wall-clock startup. Concurrent
           # package installs from other xdist workers measure CPU contention
           # instead, so run them alone, then every remaining case in parallel.
@@ -282,7 +308,7 @@ jobs:
           uv run --no-sync pytest -vv --tb=long "$TEST_PATH" -k "$startup_tests"
           uv run --no-sync pytest -vv --tb=long -n "$TEST_WORKERS" "$TEST_PATH" -k "not ($startup_tests)"
         else
-          uv run --no-sync pytest -vv --tb=long "$TEST_PATH"
+          uv run --no-sync pytest -vv --tb=long -n "$TEST_WORKERS" "$TEST_PATH"
         fi
 
   package:
@@ -291,7 +317,8 @@ jobs:
       contents: read
       id-token: write
     # Build concurrently; release.yml still requires this entire workflow green.
-    if: github.event_name != 'schedule' && inputs.platform != 'macos'
+    needs: discover-tests
+    if: needs.discover-tests.outputs.run_tests == 'true' && needs.discover-tests.outputs.platform == 'linux'
     runs-on: ubuntu-26.04
     timeout-minutes: 20
 
