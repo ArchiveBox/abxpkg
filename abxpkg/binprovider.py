@@ -4473,6 +4473,10 @@ class BinProvider(BaseModel):
             filtered.append(binary)
         return filtered
 
+    def get_load_error(self, bin_name: BinName) -> str | None:
+        """Explain a rejected installation when an ordinary provider miss returned None."""
+        return None
+
     @final
     @log_method_call(include_result=True)
     @validate_call(config=ConfigDict(defer_build=True))

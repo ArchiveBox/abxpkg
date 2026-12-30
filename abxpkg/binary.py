@@ -309,8 +309,16 @@ class Binary(ShallowBinary):
             },
         )
         if not result.is_valid:
+            # BinaryOperationError already labels each failure by provider.
+            bounds = []
+            if self.min_version is not None:
+                bounds.append(f"min_version {self.min_version}")
+            if self.max_version is not None:
+                bounds.append(f"max_version {self.max_version}")
+            if not bounds or not result.loaded_version:
+                raise ValueError(f"Could not resolve {self.name} and its version")
             raise ValueError(
-                f"{provider.name} resolved {self.name} with version {result.loaded_version} which does not satisfy min_version {self.min_version} and max_version {self.max_version}",
+                f"{self.name} {result.loaded_version} does not satisfy {' and '.join(bounds)}",
             )
         if abspath is not None:
             source_path = Path(resolve_env_projection(abspath))
@@ -546,8 +554,8 @@ class Binary(ShallowBinary):
                         mtime=installed_bin.loaded_mtime,
                         euid=installed_bin.loaded_euid,
                     )
-                else:
-                    continue
+                if detail := provider.get_load_error(self.name):
+                    errors[provider.name] = detail
             except Exception as err:
                 inner_exc = err
                 errors[binprovider.name] = format_exception_with_output(err)

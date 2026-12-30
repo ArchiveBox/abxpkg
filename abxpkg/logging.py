@@ -764,7 +764,7 @@ def format_subprocess_output(
 
 
 def format_exception_with_output(err: Exception) -> str:
-    if isinstance(err, BinaryOperationError) and err.errors:
+    if isinstance(err, BinaryOperationError):
         summary = str(err).split(" ERRORS=", 1)[0]
         lines = [summary]
         for provider_name, detail in err.errors.items():

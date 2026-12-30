@@ -19,7 +19,7 @@ import click
 from rich_click import RichGroup
 
 from .config import default_abxpkg_lib_dir
-from .exceptions import ABXPkgError, BinProviderUnavailableError
+from .exceptions import ABXPkgError, BinaryLoadError, BinProviderUnavailableError
 from .logging import (
     RICH_INSTALLED,
     configure_logging,
@@ -1507,28 +1507,34 @@ def resolve_script_runtime_binary(
     provider_groups = [[name] for name in options.provider_names]
     if (options.overrides or {}).get("env", {}).get("library_names"):
         provider_groups = [options.provider_names]
+    # Keep the provider details until every lookup and any permitted install
+    # have failed. A successful fallback must stay quiet on script stderr.
+    errors: dict[str, str] = {}
     for provider_names in provider_groups:
-        try:
-            binary, _ = resolve_runtime_binary(
-                binary_name,
-                options=replace(options, provider_names=provider_names),
-                install_before_run=False,
-                update_before_run=False,
-            )
-            return binary
-        except click.ClickException:
-            continue
-    if not install_missing or binary_name.startswith(("/", "./", "../", "~/")):
-        raise click.ClickException(
-            f"abxpkg: {binary_name}: binary could not be loaded",
+        binary = build_binary(
+            binary_name,
+            replace(options, provider_names=provider_names),
+            dry_run=options.dry_run,
         )
-    binary, _ = resolve_runtime_binary(
-        binary_name,
-        options=options,
-        install_before_run=True,
-        update_before_run=False,
-    )
-    return binary
+        try:
+            return binary.load(no_cache=options.no_cache)
+        except BinaryLoadError as err:
+            errors.update(err.errors)
+
+    failure = BinaryLoadError(binary_name, ", ".join(options.provider_names), errors)
+    if not install_missing or binary_name.startswith(("/", "./", "../", "~/")):
+        raise click.ClickException(format_error(failure)) from failure
+    try:
+        binary, _ = resolve_runtime_binary(
+            binary_name,
+            options=options,
+            install_before_run=True,
+        )
+        return binary
+    except click.ClickException as err:
+        if not errors:
+            raise
+        raise click.ClickException(f"{format_error(failure)}\n{err}") from err
 
 
 def get_runtime_exec_providers(

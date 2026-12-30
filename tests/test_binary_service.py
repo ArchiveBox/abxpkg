@@ -104,6 +104,72 @@ asyncio.run(main())
     foreign = resolve(runtimes[1], "load")
     assert foreign["runtime"].startswith("3.14.")
     assert foreign["found"] is False, foreign
+    # A read-only lookup must explain how to repair the shared installation
+    # without changing it for the Python that can still use it.
+    for action in ("load", "run"):
+        result = subprocess.run(
+            [
+                str(runtimes[1].with_name("abxpkg")),
+                action,
+                "--binproviders=uv",
+                f"--lib={tmp_path / 'lib'}",
+                "cowsay",
+            ],
+            capture_output=True,
+            text=True,
+        )
+        assert result.returncode == 1, result.stderr
+        assert "installed for Python 3.13" in result.stderr
+        assert "running Python 3.14" in result.stderr
+        assert "abxpkg install --binproviders=uv cowsay" in result.stderr
+        if action == "run":
+            assert f"--lib {tmp_path / 'lib'}" in result.stderr
+        assert "ERRORS={}" not in result.stderr
+
+    # A pinned command can't be reinstalled. Report both failures when env
+    # rejects its version too, and neither if env can run it.
+    command = tmp_path / "lib/uv/packages/cowsay/venv/bin/cowsay"
+    hook = tmp_path / "speak.py"
+    for max_version in ("5.0.0", "6.1.0"):
+        hook.write_text(
+            "# /// script\n"
+            "# [[dependencies]]\n"
+            f'# name = "{command}"\n'
+            '# binproviders = ["uv", "env"]\n'
+            '# install_args = ["cowsay==6.1"]\n'
+            f'# max_version = "{max_version}"\n'
+            "# ///\n"
+            "import subprocess\n"
+            f"subprocess.run([{str(command)!r}, '-t', 'abxpkg'], check=True)\n",
+        )
+        result = subprocess.run(
+            [
+                str(runtimes[1].with_name("abxpkg")),
+                f"--lib={tmp_path / 'lib'}",
+                "run",
+                "--script",
+                "python3",
+                str(hook),
+            ],
+            capture_output=True,
+            text=True,
+        )
+        if max_version == "5.0.0":
+            assert result.returncode == 1, result.stderr
+            assert not result.stdout
+            assert str(command) in result.stderr
+            assert "installed for Python 3.13" in result.stderr
+            assert "running Python 3.14" in result.stderr
+            assert "abxpkg install --binproviders=uv cowsay" in result.stderr
+            assert (
+                "env: cowsay 6.1.0 does not satisfy max_version 5.0.0"
+                in result.stderr.splitlines()
+            )
+        else:
+            assert result.returncode == 0, result.stderr
+            assert "abxpkg" in result.stdout
+            assert not result.stderr
+    assert resolve(runtimes[0], "load") == first
     second = resolve(runtimes[1], "install")
     assert second["found"] and "python3.14/site-packages" in second["pythonpath"]
     assert "python3.13/site-packages" not in second["pythonpath"]

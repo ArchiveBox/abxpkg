@@ -2,6 +2,7 @@
 __package__ = "abxpkg"
 import json
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -16,6 +17,7 @@ from pydantic import Field, computed_field, model_validator
 
 from .base_types import _HOST_BIN_PATH_ADAPTER
 from .base_types import (
+    DEFAULT_ABXPKG_LIB_DIR,
     BinName,
     BinProviderName,
     HostBinPath,
@@ -530,6 +532,39 @@ class UvProvider(BinProvider):
                 return True
             return resolved_abspath.is_relative_to(runtime_site_packages.resolve())
         return True
+
+    def get_load_error(self, bin_name: BinName) -> str | None:
+        if not self.install_root:
+            return None
+        venv = self._managed_package_root(bin_name) / "venv"
+        if (
+            not (venv / "bin" / bin_name).is_file()
+            or self._runtime_site_packages(venv).is_dir()
+        ):
+            return None
+
+        # Only inspect the rejected package on a miss. Reading uv's metadata
+        # also works if the original interpreter is no longer installed.
+        try:
+            config = (venv / "pyvenv.cfg").read_text()
+        except (OSError, UnicodeError):
+            return None
+        version = re.search(r"(?m)^version(?:_info)?\s*=\s*(\d+\.\d+)\b", config)
+        current = f"{sys.version_info.major}.{sys.version_info.minor}"
+        if not version or version[1] == current:
+            return None
+
+        command = ["abxpkg", "install", "--binproviders=uv", bin_name]
+        # A repair must target the library that produced the error.
+        if self.install_root.name != "uv":
+            command.extend(["--install-root", str(self.install_root)])
+        elif self.install_root.parent != DEFAULT_ABXPKG_LIB_DIR:
+            command.extend(["--lib", str(self.install_root.parent)])
+        return (
+            f"{bin_name} was installed for Python {version[1]}.\n"
+            f"abxpkg is running Python {current}.\n"
+            f"Reinstall with {format_command(command)}"
+        )
 
     @staticmethod
     def _empty_venv_layout(venv_root: Path) -> bool:

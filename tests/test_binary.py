@@ -312,8 +312,12 @@ class TestBinary:
             min_release_age=3,
         )
 
-        with pytest.raises(BinaryLoadError):
+        with pytest.raises(BinaryLoadError) as error:
             binary.load()
+        assert error.value.errors["env"].endswith(
+            "does not satisfy min_version 999.0.0",
+        )
+        assert "max_version" not in error.value.errors["env"]
         with pytest.raises(BinaryInstallError):
             binary.install()
         with pytest.raises(BinaryUpdateError):
