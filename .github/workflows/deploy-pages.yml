@@ -78,12 +78,12 @@ jobs:
         run: npm ci --ignore-scripts --prefix docs/vm
       - name: Restore guest filesystem
         id: vm-cache
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
-          path: ${{ runner.temp }}/abxpkg-vm-build
+          path: ${{ runner.temp }}/abxpkg-vm-build/image/abxpkg.erofs
           # Rebuild for library, image setup and SDK changes. UI-only edits
           # reuse the filesystem; the prebooted snapshot is always regenerated.
-          key: abxpkg-vm-${{ hashFiles('abxpkg/**', 'hatch_build.py', 'docs/vm/Dockerfile*', 'docs/vm/*.crt', 'docs/vm/build.mjs', 'docs/vm/package*.json', 'pyproject.toml', 'uv.lock', 'README.md', 'LICENSE', '.github/workflows/deploy-pages.yml', '!abxpkg/**/__pycache__/**', '!docs/vm/node_modules/**') }}
+          key: abxpkg-vm-${{ hashFiles('abxpkg/**', 'hatch_build.py', 'docs/vm/Dockerfile*', 'docs/vm/*.crt', 'docs/vm/build.mjs', 'docs/vm/package*.json', 'pyproject.toml', 'uv.lock', 'README.md', 'LICENSE', '!abxpkg/**/__pycache__/**', '!docs/vm/node_modules/**') }}
       - name: Route Docker image pulls through archivebox-proxy
         if: steps.vm-cache.outputs.cache-hit != 'true' && env.ARCHIVEBOX_PROXY_CA_CERT != ''
         run: |
@@ -112,8 +112,17 @@ jobs:
         env:
           ABXPKG_VM_BUILD_DIR: ${{ runner.temp }}/abxpkg-vm-build
           ABXPKG_VM_SKIP_IMAGE_BUILD: ${{ steps.vm-cache.outputs.cache-hit == 'true' && '1' || '0' }}
-          ABXPKG_VM_ASSET_URL: ${{ github.event_name != 'pull_request' && 'https://tlsnotary.archivebox.io/vm/' || '' }}
+          ABXPKG_VM_ASSET_URL: ${{ github.event_name != 'pull_request' && 'https://vm.archivebox.io/vm/' || '' }}
         run: node docs/vm/build.mjs "$SITE_OUTPUT/vm"
+      # Publishing or checking the website can fail independently of the
+      # guest build. Preserve only the verified disk before either step so
+      # the same sources never need a second native toolchain install.
+      - name: Cache verified guest disk
+        if: steps.vm-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: ${{ runner.temp }}/abxpkg-vm-build/image/abxpkg.erofs
+          key: ${{ steps.vm-cache.outputs.cache-primary-key }}
       - name: Preserve immutable guest disks
         if: github.event_name != 'pull_request'
         env:
@@ -132,15 +141,22 @@ jobs:
           found = subprocess.run(['gh', 'release', 'view', tag, '--repo', repo], capture_output=True)
           if found.returncode:
               subprocess.run(['gh', 'release', 'create', tag, '--repo', repo, '--target', '${{ steps.source.outputs.revision }}', '--prerelease', '--latest=false', '--title', tag, '--notes', 'Immutable browser VM filesystem.'], check=True)
-          release = json.loads(subprocess.check_output(['gh', 'api', f'repos/{repo}/releases/tags/{tag}']))
-          assets = {asset['name']: asset for asset in release['assets']}
+          def release_assets():
+              release = json.loads(subprocess.check_output(['gh', 'api', f'repos/{repo}/releases/tags/{tag}']))
+              return {asset['name']: asset for asset in release['assets']}
+
+          # gh can upload several files in one invocation. Resolving the same
+          # release once per 16 MiB part serialized all 48 transfers and made
+          # redundant API calls. Verify both reused and newly uploaded parts.
+          assets = release_assets()
+          missing = [str(part) for part in parts if part.name not in assets]
+          if missing:
+              subprocess.run(['gh', 'release', 'upload', tag, *missing, '--repo', repo], check=True)
+              assets = release_assets()
           for part in parts:
-              if part.name in assets:
-                  asset = assets[part.name]
-                  digest = 'sha256:' + hashlib.sha256(part.read_bytes()).hexdigest()
-                  assert asset['size'] == part.stat().st_size and asset['digest'] == digest, part.name
-              else:
-                  subprocess.run(['gh', 'release', 'upload', tag, str(part), '--repo', repo], check=True)
+              asset = assets[part.name]
+              digest = 'sha256:' + hashlib.sha256(part.read_bytes()).hexdigest()
+              assert asset['size'] == part.stat().st_size and asset['digest'] == digest, part.name
           PY
       - name: Fetch the Live relay for the local Chromium preview
         uses: actions/checkout@v4
