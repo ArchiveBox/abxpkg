@@ -2528,6 +2528,11 @@ def _run_command_impl(
                 run_options=run_options,
                 explicit_provider_selection=explicit_provider_selection,
                 update_before_run=update_before_run,
+                # A caller that prepared dependencies before launching a
+                # shebang can prohibit a second install on a cold cache.
+                install_missing=install_before_run
+                or update_before_run
+                or not env_flag_is_true("ABXPKG_NO_INSTALL"),
             )
         except click.ClickException as err:
             _echo(str(err), err=True)

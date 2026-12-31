@@ -4630,26 +4630,40 @@ def test_run_script_applies_install_args_to_side_dependency(tmp_path):
         "sys.exit(proc.returncode)\n",
     )
 
-    proc = _run_abxpkg_cli(
+    options = (
         f"--lib={lib}",
         "--binproviders=env,pip",
         "--postinstall-scripts=True",
         "--min-release-age=3",
         "run",
         "--script",
+    )
+    env = {"ABXPKG_NO_INSTALL": "1"}
+    projected_black = lib / "env" / "bin" / "black"
+    installed_black = install_root / "venv" / "bin" / "black"
+    missing = _run_abxpkg_cli(*options, "python3", str(script), env_overrides=env)
+    assert missing.returncode == 1
+    assert "black" in missing.stderr
+    assert not installed_black.exists()
+    assert not projected_black.is_symlink()
+
+    proc = _run_abxpkg_cli(
+        *options,
         "--install",
         "python3",
         str(script),
+        env_overrides=env,
         timeout=240,
     )
 
     assert proc.returncode == 0, proc.stderr
-    projected_black = lib / "env" / "bin" / "black"
-    installed_black = install_root / "venv" / "bin" / "black"
     assert f"black_path={projected_black}" in proc.stdout
     assert projected_black.is_symlink()
     assert projected_black.samefile(installed_black)
     assert "24.2.0" in proc.stdout
+    loaded = _run_abxpkg_cli(*options, "python3", str(script), env_overrides=env)
+    assert loaded.returncode == 0, loaded.stderr
+    assert loaded.stdout == proc.stdout
 
 
 def test_run_env_python3_keeps_each_cached_runtime_target(tmp_path):
