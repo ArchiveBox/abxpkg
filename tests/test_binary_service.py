@@ -1658,3 +1658,42 @@ def test_file_cache_checks_request_and_launcher(tmp_path: Path):
     path.unlink()
     path.symlink_to(Path("/bin/sh").resolve())
     assert backend.get(request) is None
+
+
+def test_binary_service_reuses_exact_launcher_with_shared_target(tmp_path: Path):
+    from abxpkg.binary_service import BinaryRequestEvent, BinaryService
+
+    # Two venv launchers can resolve to one interpreter but select different
+    # runtimes. Each absolute request needs a projection on its own record.
+    lib = tmp_path / "lib"
+    launchers = [tmp_path / directory / "python3" for directory in ("bin", "venv/bin")]
+    for launcher in launchers:
+        launcher.parent.mkdir(parents=True)
+        launcher.symlink_to(sys.executable)
+
+    from abxpkg.config import binary_request_cache_key
+
+    assert len(
+        {
+            binary_request_cache_key(
+                {"name": str(path)}, default_provider_names=["env"]
+            )
+            for path in launchers
+        }
+    ) == len(launchers)
+
+    async def run(launcher: Path) -> None:
+        bus = abxbus.EventBus(name="test_exact_launcher")
+        BinaryService(bus, auto_install=False, lib_dir=lib)
+        request = BinaryRequestEvent(name=str(launcher), binproviders="env")
+        await bus.emit(request).now()
+        await bus.wait_until_idle()
+        assert await request.event_result() == str(launcher)
+        await bus.destroy(clear=False)
+
+    for launcher in launchers:
+        asyncio.run(run(launcher))
+    with count_calls(BinaryService._load) as loads:
+        for launcher in launchers:
+            asyncio.run(run(launcher))
+    assert loads[0] == 0

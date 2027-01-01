@@ -146,7 +146,11 @@ def binary_request_cache_key(
     if isinstance(raw_name, (str, os.PathLike)) and os.path.isabs(
         os.path.expanduser(os.fspath(raw_name)),
     ):
-        payload["name"] = _canonical_request_path(raw_name)
+        # A symlink to the directory is another spelling of the same install.
+        # The final component is the launcher: following that link would make
+        # distinct virtualenvs sharing an interpreter overwrite each other.
+        parent, launcher = os.path.split(os.path.expanduser(os.fspath(raw_name)))
+        payload["name"] = os.path.join(os.path.realpath(parent), launcher)
     for field in _BINARY_REQUEST_PATH_FIELDS:
         payload[field] = _canonical_request_path(payload[field])
     min_release_age = payload["min_release_age"]
@@ -845,6 +849,7 @@ def _cached_records(
     install_roots: dict[str, str] | None = None,
     *,
     require_executable: bool = True,
+    require_projection: bool = False,
     base_env: Mapping[str, str] | None = None,
 ):
     requested_path = os.path.expanduser(os.fspath(binary_name))
@@ -895,6 +900,11 @@ def _cached_records(
                     isinstance(record, dict)
                     and record.get("provider_name") == provider_name
                     and record_name_matches
+                    # Install-only records cannot answer a request lookup. Skip
+                    # their filesystem walks, keeping validation for every hit.
+                    and (
+                        not require_projection or record.get("request_exec_projections")
+                    )
                     and isinstance(record_abspath, str)
                     and os.path.isabs(record_abspath)
                     and (not require_executable or os.access(record_abspath, os.X_OK))
@@ -1142,6 +1152,7 @@ def _load_cached_request_projection(
             str(request["name"]),
             install_roots,
             require_executable=False,
+            require_projection=True,
             base_env=current_env,
         ):
             raw_projections = record.get("request_exec_projections")

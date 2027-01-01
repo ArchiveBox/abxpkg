@@ -1554,7 +1554,14 @@ class BinProvider(BaseModel):
         if derived_env_path is None or not derived_env_path.is_file():
             return
         cache = load_derived_cache(derived_env_path)
-        resolved_abspath = Path(abspath).expanduser().resolve(strict=False)
+        # The reader matches the selected launcher by path. Two virtualenvs
+        # can share an interpreter, so matching by realpath alone can save
+        # one launcher's execution plan under the other. The owning provider
+        # can also store the target of an env/bin projection. Peel only those
+        # aliases, stopping at the actual launcher.
+        selected_abspath = os.path.abspath(os.path.expanduser(abspath))
+        source_abspath = resolve_env_projection(selected_abspath)
+        resolved_abspath = os.path.realpath(selected_abspath)
 
         def record_matches(record: object) -> bool:
             if not isinstance(record, dict):
@@ -1567,6 +1574,11 @@ class BinProvider(BaseModel):
                 list,
             ):
                 return False
+            if os.path.abspath(os.path.expanduser(cached_abspath)) not in (
+                selected_abspath,
+                source_abspath,
+            ):
+                return False
             requested_path = Path(str(bin_name)).expanduser()
             cached_name = typed_record.get("bin_name")
             cached_name_matches = cached_name == str(bin_name) or (
@@ -1574,7 +1586,7 @@ class BinProvider(BaseModel):
                 and isinstance(cached_name, str)
                 and Path(cached_name).name == requested_path.name
                 and os.path.abspath(os.path.expanduser(cached_abspath))
-                == os.path.abspath(os.path.expanduser(str(requested_path)))
+                == os.path.abspath(requested_path)
             )
             fingerprint_paths: list[Path] = []
             for raw_fingerprint in raw_fingerprints:
@@ -1588,10 +1600,9 @@ class BinProvider(BaseModel):
             return (
                 typed_record.get("provider_name") == self.name
                 and cached_name_matches
-                and Path(cached_abspath).expanduser().resolve(strict=False)
-                == resolved_abspath
                 and typed_record.get("resolved_provider_name") == exec_provider.name
-                and len(fingerprint_paths) == len(raw_fingerprints)
+                and bool(fingerprint_paths)
+                and str(fingerprint_paths[0]) == resolved_abspath
                 and _fingerprints_match(
                     raw_fingerprints,
                     self._fingerprint_paths(fingerprint_paths),
