@@ -800,6 +800,8 @@ class BinProvider(BaseModel):
     def set_projection_providers(
         self,
         providers: Iterable["BinProvider"],
+        *,
+        discovery: bool = False,
     ) -> None:
         return None
 
@@ -1602,10 +1604,17 @@ class BinProvider(BaseModel):
                 )
             )
 
+        # Pinned lookups only accept their own launcher. When both the
+        # binary and its env/bin projection exist, cache order must not put
+        # a refreshed plan on the alias and leave the requested path stale.
+        launcher = str(abspath)
         cache_entry = next(
             (
                 (cache_key, record)
-                for cache_key, record in cache.items()
+                for cache_key, record in sorted(
+                    (item for item in cache.items() if isinstance(item[1], dict)),
+                    key=lambda item: item[1].get("abspath") != launcher,
+                )
                 if record_matches(record)
             ),
             None,
@@ -1830,7 +1839,9 @@ class BinProvider(BaseModel):
         # Retain the original precision. The reader accounts for OCI
         # truncation only when the installed timestamp actually lost it.
         return {
-            "version": 8 if target_pw_record is not None else 7,
+            # Older plans may replay unselected providers even after the
+            # discovery chain has been isolated from the launch environment.
+            "version": 10 if target_pw_record is not None else 9,
             **(
                 {"egid": target_pw_record.pw_gid}
                 if target_pw_record is not None
@@ -2268,7 +2279,7 @@ class BinProvider(BaseModel):
             for provider_name in installer_provider_names
         ]
         for provider in installer_providers:
-            provider.set_projection_providers([self])
+            provider.set_projection_providers([self], discovery=True)
 
         try:
             installer = Binary(
@@ -4674,6 +4685,7 @@ class EnvProvider(BinProvider):
         ),
     )
     _projection_providers: list[BinProvider] = PrivateAttr(default_factory=list)
+    _runtime_providers: list[BinProvider] = PrivateAttr(default_factory=list)
     _min_version: SemVer | None = PrivateAttr(default=None)
     _max_version: SemVer | None = PrivateAttr(default=None)
 
@@ -4720,10 +4732,16 @@ class EnvProvider(BinProvider):
     def set_projection_providers(
         self,
         providers: Iterable[BinProvider],
+        *,
+        discovery: bool = False,
     ) -> None:
         self._projection_providers = [
             provider for provider in providers if not isinstance(provider, EnvProvider)
         ]
+        # Binary supplies every provider it can search. None of them owns the
+        # runtime until a launcher is selected. Even a probe can import foreign
+        # compiled extensions if it inherits the discovery chain's PYTHONPATH.
+        self._runtime_providers = [] if discovery else self._projection_providers
 
     def add_host_bin_dir(self, bin_dir: Path) -> None:
         self.PATH = self._merge_PATH(
@@ -4840,7 +4858,7 @@ class EnvProvider(BinProvider):
 
     def exec_env_providers(self) -> list["BinProvider"]:
         providers: list[BinProvider] = []
-        for provider in self._projection_providers:
+        for provider in self._runtime_providers:
             self._append_unique_provider(providers, provider)
             for runtime_provider in provider.exec_env_providers():
                 self._append_unique_provider(providers, runtime_provider)
@@ -5420,6 +5438,10 @@ class EnvProvider(BinProvider):
                     ):
                         projected_path.unlink()
                 return None
+        elif self._projection_providers and installed_abspath.parent != self.bin_dir:
+            # A pinned path bypasses PATH discovery. Keep the launcher intact
+            # so two venvs sharing an interpreter retain separate owners.
+            self._select_projection_provider(installed_abspath)
         result = super()._try_load_at_abspath(
             bin_name,
             installed_abspath,
@@ -5491,6 +5513,18 @@ class EnvProvider(BinProvider):
                 return _HOST_BIN_PATH_ADAPTER.validate_python(manual_path)
         return _HOST_BIN_PATH_ADAPTER.validate_python(Path(sys.executable).absolute())
 
+    def _select_projection_provider(self, abspath: Path) -> None:
+        # A native provider bin directory or a recognized host launcher
+        # identifies the runtime. A sibling under the same lib root cannot.
+        self._runtime_providers = []
+        for provider in self._projection_providers:
+            if (
+                provider.bin_dir == abspath.parent
+                or provider.host_projection_target(abspath) is not None
+            ):
+                self._runtime_providers = [provider]
+                break
+
     def default_abspath_handler(
         self,
         bin_name: BinName | HostBinPath,
@@ -5531,20 +5565,8 @@ class EnvProvider(BinProvider):
 
         candidates = self._host_candidates(bin_name_str)
 
-        projection_providers = list(self._projection_providers)
         for abspath in candidates:
-            # Keep only a provider that explicitly claims this launcher. Plain
-            # host binaries bring their own runtime; unrelated provider paths
-            # can corrupt host Python tools with foreign site-packages.
-            owner = next(
-                (
-                    provider
-                    for provider in projection_providers
-                    if provider.host_projection_target(Path(abspath)) is not None
-                ),
-                None,
-            )
-            self.set_projection_providers([owner] if owner is not None else [])
+            self._select_projection_provider(Path(abspath))
             version = self._get_version_at_abspath(
                 bin_name_str,
                 abspath,

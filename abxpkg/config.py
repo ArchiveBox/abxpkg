@@ -977,7 +977,7 @@ def _validated_cached_plan(
     environment_only = exec_plan.get("abspath") is None
     realpaths: dict[str, str] = {}
     if (
-        exec_plan.get("version") != (7 if environment_only else 8)
+        exec_plan.get("version") != (9 if environment_only else 10)
         or (
             not environment_only
             and not (exec_plan.get("egid") == os.getgid() == os.getegid())

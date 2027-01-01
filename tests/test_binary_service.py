@@ -349,6 +349,8 @@ def test_explicit_managed_binary_request_preserves_runtime_projection(
     from abxpkg.config import load_derived_cache
 
     lib_dir = tmp_path / "lib"
+    venv = lib_dir / "uv" / "venv"
+    subprocess.run(["uv", "venv", "--python", sys.executable, str(venv)], check=True)
     node_provider = NodeProvider(install_root=lib_dir / "node")
     installed = node_provider.install("node")
     assert installed is not None
@@ -366,7 +368,7 @@ def test_explicit_managed_binary_request_preserves_runtime_projection(
         request = bus.emit(
             BinaryRequestEvent(
                 name=str(installed.loaded_abspath),
-                binproviders="env,node",
+                binproviders="env,node,uv",
                 min_version=str(installed.loaded_version),
                 no_cache=no_cache,
             ),
@@ -388,6 +390,8 @@ def test_explicit_managed_binary_request_preserves_runtime_projection(
     assert resolved is not None
     assert Path(resolved.abspath).resolve() == installed.loaded_abspath.resolve()
     assert resolved.version == str(installed.loaded_version)
+    assert str(venv) not in resolved.env.get("PYTHONPATH", "")
+    assert resolved.env.get("VIRTUAL_ENV") != str(venv)
 
     # Env must still refuse to cache another provider's native executable.
     # That refusal must leave its separately owned projection intact.
@@ -930,6 +934,22 @@ def test_binary_service_reuses_binary_and_projection_for_same_launcher(tmp_path:
     record, _, path, _ = result
     assert record["cache_kind"] == "binary"
     assert Path(path) == loaded.loaded_abspath
+
+    # A pinned request can only read the exact launcher record. Writing it
+    # to whichever equivalent record sorts first causes permanent misses.
+    for launcher in (loaded.loaded_abspath, link):
+        request = {"name": str(launcher), "min_version": "3.0"}
+        provider.write_cached_request_projection(
+            "python3",
+            launcher,
+            request_key=binary_request_cache_key(
+                request, default_provider_names=["env"]
+            ),
+            exec_provider=provider,
+        )
+        result = _load_cached_request_projection(lib, request, ["env"])
+        assert result is not None
+        assert result[0]["abspath"] == str(launcher)
 
 
 @pytest.mark.parametrize("install_by_name", [False, True])
@@ -1700,4 +1720,32 @@ def test_binary_service_reuses_exact_launcher_with_shared_target(tmp_path: Path)
     with count_calls(BinaryService._load) as loads:
         for launcher in launchers:
             asyncio.run(run(launcher))
+    assert loads[0] == 0
+
+
+def test_explicit_host_binary_uses_its_own_environment(tmp_path: Path):
+    from abxpkg.binary_service import BinaryEvent, BinaryRequestEvent, BinaryService
+
+    lib = tmp_path / "lib"
+    venv = lib / "uv" / "venv"
+    subprocess.run(["uv", "venv", "--python", sys.executable, str(venv)], check=True)
+
+    async def run() -> None:
+        bus = abxbus.EventBus(name="explicit_host_binary")
+        BinaryService(bus, auto_install=False, lib_dir=lib)
+        request = BinaryRequestEvent(name=sys.executable, binproviders="env,uv")
+        await bus.emit(request).now()
+        await bus.wait_until_idle()
+        event = await bus.find(BinaryEvent, child_of=request, past=True, future=False)
+        await bus.destroy(clear=False)
+        assert isinstance(event, BinaryEvent)
+        assert event.abspath == sys.executable
+        # Discovery candidates can own wheels for a different Python minor.
+        # A pinned host launcher must keep its own imports, including on hits.
+        assert str(venv) not in event.env.get("PYTHONPATH", "")
+        assert event.env.get("VIRTUAL_ENV") != str(venv)
+
+    asyncio.run(run())
+    with count_calls(BinaryService._load) as loads:
+        asyncio.run(run())
     assert loads[0] == 0

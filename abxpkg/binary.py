@@ -255,7 +255,7 @@ class Binary(ShallowBinary):
                     # whose cached version must be shared across requests.
                     provider._min_version = self.min_version
                     provider._max_version = self.max_version
-                provider.set_projection_providers(self.binproviders)
+                provider.set_projection_providers(self.binproviders, discovery=True)
                 return provider
 
         raise KeyError(
@@ -512,6 +512,7 @@ class Binary(ShallowBinary):
                 # original models while another worker is copying them.
                 provider.set_projection_providers(
                     [item.model_copy(deep=True) for item in self.binproviders],
+                    discovery=True,
                 )
             return provider, provider.load(self.name, no_cache=no_cache)
 
