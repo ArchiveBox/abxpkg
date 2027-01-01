@@ -2218,7 +2218,11 @@ def test_env_command_emits_quoted_dotenv_lines_for_installable_pip_binary(tmp_pa
     assert any((lib_dir / "pip").rglob("black"))
 
 
-def test_env_command_deps_from_uses_real_required_binary_exec_env(tmp_path):
+@pytest.mark.parametrize("env_overrides", [{}, {"NODE_BINARY": "node"}])
+def test_env_command_deps_from_uses_real_required_binary_exec_env(
+    tmp_path,
+    env_overrides,
+):
     lib = tmp_path / "lib"
     hook_runtime = lib / "uv" / "packages" / "hook-env"
     config = tmp_path / "config.json"
@@ -2254,6 +2258,7 @@ def test_env_command_deps_from_uses_real_required_binary_exec_env(tmp_path):
         "--install",
         "--json",
         f"--deps-from={config}:required_binaries",
+        env_overrides=env_overrides,
         timeout=900,
     )
 

@@ -1255,18 +1255,13 @@ def _render_env_delta_value(
 ) -> str | None:
     if before == after:
         return None
-    if before:
-        if after.endswith(before):
-            prefix = after[: -len(before)]
-            if prefix:
-                return prefix
-        if after.startswith(before):
-            suffix = after[len(before) :]
-            if suffix:
-                # A path suffix already starts with its separator. Adding a
-                # second colon creates an empty entry when applying the delta,
-                # which can unintentionally add the current directory to PATH.
-                return suffix if suffix.startswith(":") else f":{suffix}"
+    # apply_exec_env only joins values at a colon. A bare binary name
+    # also matches the end of its absolute path, but removing it there
+    # would export the directory instead of the executable.
+    if before and after.endswith(f":{before}"):
+        return after[: -len(before)]
+    if before and after.startswith(f"{before}:"):
+        return after[len(before) :]
     return after
 
 
