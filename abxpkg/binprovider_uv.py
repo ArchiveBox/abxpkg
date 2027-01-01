@@ -104,7 +104,7 @@ class UvProvider(BinProvider):
         if versioned.is_dir():
             return versioned
         if (venv / "pyvenv.cfg").is_file() and not cls._runtime_site_packages(
-            venv
+            venv,
         ).is_dir():
             if any((venv / "lib").glob("python*/site-packages")):
                 return versioned
