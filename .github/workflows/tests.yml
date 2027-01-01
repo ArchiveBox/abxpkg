@@ -289,6 +289,10 @@ jobs:
     - name: Run discovered test file
       env:
         TEST_PATH: ${{ matrix.test.path }}
+        # Each Cargo test builds into a fresh install root. Optimizing every
+        # throwaway binary can exhaust the install budget on shared CPUs.
+        # Keep the release profile, locked dependencies and real executions.
+        CARGO_PROFILE_RELEASE_OPT_LEVEL: "0"
         # Keep pnpm installs at two workers to bound simultaneous registry
         # requests. Each case owns its install root, including bootstrap tests.
         TEST_WORKERS: ${{ !matrix.test.local && matrix.test.os_name == 'linux' && (matrix.test.name == 'cli' && 4 || matrix.test.name == 'pnpmprovider' && 2) || 0 }}
