@@ -1,0 +1,19 @@
+.github/workflows/tests.yml
+  s_d98318136cd007::t_8b6092c0def0e0 292-295
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "2b825804562c2c61f49cd4b6efcd682306c549d8",
+  "prompts": {},
+  "sessions": {
+    "s_d98318136cd007": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2cf8d-8678-7be1-b2c0-643e234b4182",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Nick Sweeting <git@sweeting.me>"
+    }
+  }
+}
