@@ -886,7 +886,13 @@ def test_binary_service_request_projection_uses_effective_service_options(
     )
 
 
-def test_binary_service_reuses_binary_and_projection_for_same_launcher(tmp_path: Path):
+# The same interpreter may be launched as python or python3, independently
+# of the name declared by the caller.
+@pytest.mark.parametrize("name", ["python", "python3"])
+def test_binary_service_reuses_binary_and_projection_for_same_launcher(
+    tmp_path: Path,
+    name: str,
+):
     from abxpkg.config import (
         _load_cached_request_projection,
         binary_request_cache_key,
@@ -896,9 +902,9 @@ def test_binary_service_reuses_binary_and_projection_for_same_launcher(tmp_path:
 
     lib = tmp_path / "lib"
     provider = EnvProvider(install_root=lib / "env")
-    loaded = provider.load("python3")
+    loaded = provider.load(name)
     assert loaded is not None and loaded.loaded_abspath is not None
-    request: dict[str, object] = {"name": "python3"}
+    request: dict[str, object] = {"name": name}
     key = binary_request_cache_key(
         request,
         default_provider_names=["env"],
@@ -910,7 +916,7 @@ def test_binary_service_reuses_binary_and_projection_for_same_launcher(tmp_path:
     # writer updates whichever matching record sorts first by cache hash.
     def save_request(owner: EnvProvider):
         owner.write_cached_request_projection(
-            "python3",
+            name,
             loaded.loaded_abspath,
             request_key=key,
             exec_provider=owner,
@@ -920,7 +926,7 @@ def test_binary_service_reuses_binary_and_projection_for_same_launcher(tmp_path:
     original = save_request(provider)
     save_derived_cache(cache, {})
     projected = EnvProvider(install_root=lib / "env", version_timeout=17)
-    link = projected.project_binary(loaded, "python3")
+    link = projected.project_binary(loaded, name)
     assert link is not None and link.samefile(loaded.loaded_abspath)
     combined = {**original, **save_request(projected)}
     assert {record["cache_kind"] for record in combined.values()} == {
@@ -938,12 +944,23 @@ def test_binary_service_reuses_binary_and_projection_for_same_launcher(tmp_path:
     # A pinned request can only read the exact launcher record. Writing it
     # to whichever equivalent record sorts first causes permanent misses.
     for launcher in (loaded.loaded_abspath, link):
+        if launcher.name != name:
+            # The named install alone cannot authorize an unrelated alias.
+            assert (
+                _load_cached_request_projection(
+                    lib,
+                    {"name": str(launcher)},
+                    ["env"],
+                )
+                is None
+            )
         request = {"name": str(launcher), "min_version": "3.0"}
         provider.write_cached_request_projection(
-            "python3",
+            name,
             launcher,
             request_key=binary_request_cache_key(
-                request, default_provider_names=["env"]
+                request,
+                default_provider_names=["env"],
             ),
             exec_provider=provider,
         )
