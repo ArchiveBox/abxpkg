@@ -1679,10 +1679,11 @@ def test_binary_service_reuses_exact_launcher_with_shared_target(tmp_path: Path)
     assert len(
         {
             binary_request_cache_key(
-                {"name": str(path)}, default_provider_names=["env"]
+                {"name": str(path)},
+                default_provider_names=["env"],
             )
             for path in launchers
-        }
+        },
     ) == len(launchers)
 
     async def run(launcher: Path) -> None:
