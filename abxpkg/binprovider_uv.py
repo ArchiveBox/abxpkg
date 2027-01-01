@@ -92,6 +92,24 @@ class UvProvider(BinProvider):
     # tool mode may accept an explicit ``uv_tool_bin_dir`` override or leave it unset.
     bin_dir: Path | None = Field(default=None, validation_alias="uv_tool_bin_dir")
 
+    @classmethod
+    def _venv_root(cls, root: Path) -> Path:
+        # A package can be installed by two Python minors between setup and
+        # hook execution. Replacing a working venv removes the site-packages
+        # already exported to the first process. Keep its path stable.
+        venv = root / "venv"
+        if root.parent.name != "packages":
+            return venv
+        versioned = root / f"venv-{sys.implementation.cache_tag}"
+        if versioned.is_dir():
+            return versioned
+        if (venv / "pyvenv.cfg").is_file() and not cls._runtime_site_packages(
+            venv,
+        ).is_dir():
+            if any((venv / "lib").glob("python*/site-packages")):
+                return versioned
+        return venv
+
     @staticmethod
     def _runtime_site_packages(venv_root: Path) -> Path:
         python_lib = f"python{sys.version_info.major}.{sys.version_info.minor}"
@@ -121,7 +139,7 @@ class UvProvider(BinProvider):
             "PYTHONDONTWRITEBYTECODE": "1",
         }
         if self.install_root:
-            venv_root = self.install_root / "venv"
+            venv_root = self._venv_root(self.install_root)
             env["VIRTUAL_ENV"] = str(venv_root)
             site_packages = self._runtime_site_packages(venv_root)
             if site_packages.is_dir():
@@ -134,7 +152,7 @@ class UvProvider(BinProvider):
             packages_root = self.install_root / "packages"
             if packages_root.is_dir():
                 for package_root in sorted(packages_root.iterdir()):
-                    package_venv = package_root / "venv"
+                    package_venv = self._venv_root(package_root)
                     package_bin = package_venv / "bin"
                     if package_bin.is_dir():
                         env["PATH"] = f"{env.get('PATH', '')}:{package_bin}"
@@ -307,7 +325,7 @@ class UvProvider(BinProvider):
     @property
     def is_valid(self) -> bool:
         if self.install_root:
-            venv_python = self.install_root / "venv" / "bin" / "python"
+            venv_python = self._venv_root(self.install_root) / "bin" / "python"
             if venv_python.exists() and not (
                 venv_python.is_file() and os.access(venv_python, os.X_OK)
             ):
@@ -318,7 +336,7 @@ class UvProvider(BinProvider):
     def detect_euid_to_use(self) -> Self:
         """Derive uv's managed virtualenv bin_dir from install_root when configured."""
         if self.bin_dir is None and self.install_root is not None:
-            self.bin_dir = self.install_root / "venv" / "bin"
+            self.bin_dir = self._venv_root(self.install_root) / "bin"
         return self
 
     @property
@@ -365,7 +383,7 @@ class UvProvider(BinProvider):
             packages_root = self.install_root / "packages"
             if packages_root.is_dir():
                 for package_root in sorted(packages_root.iterdir(), reverse=True):
-                    package_bin_dir = package_root / "venv" / "bin"
+                    package_bin_dir = self._venv_root(package_root) / "bin"
                     if package_bin_dir.is_dir():
                         self.PATH = self._merge_PATH(
                             package_bin_dir,
@@ -495,15 +513,14 @@ class UvProvider(BinProvider):
         if self.install_root is None:
             return roots
         if bin_name is not None:
-            roots.append(self._managed_package_root(bin_name) / "venv")
+            roots.append(self._venv_root(self._managed_package_root(bin_name)))
         packages_root = self.install_root / "packages"
         if packages_root.is_dir():
-            roots.extend(
-                package_root / "venv"
-                for package_root in sorted(packages_root.iterdir())
-                if (package_root / "venv" / "bin").is_dir()
-            )
-        roots.append(self.install_root / "venv")
+            for package_root in sorted(packages_root.iterdir()):
+                venv = self._venv_root(package_root)
+                if (venv / "bin").is_dir():
+                    roots.append(venv)
+        roots.append(self._venv_root(self.install_root))
         deduped: list[Path] = []
         for root in roots:
             if root not in deduped:
@@ -517,11 +534,14 @@ class UvProvider(BinProvider):
     ) -> bool:
         resolved_abspath = abspath.expanduser().resolve(strict=False)
         for venv_root in self._managed_venv_roots(bin_name):
-            try:
-                resolved_abspath.relative_to(
-                    venv_root.resolve(strict=False),
-                )
-            except ValueError:
+            # Compare real paths before checking siblings. The selected venv
+            # itself can be a symlink outside the package directory.
+            if not resolved_abspath.is_relative_to(venv_root.resolve()):
+                parent = venv_root.parent.resolve()
+                if resolved_abspath.is_relative_to(parent):
+                    parts = resolved_abspath.relative_to(parent).parts
+                    if parts and (parent / parts[0] / "pyvenv.cfg").is_file():
+                        return False
                 continue
             runtime_site_packages = self._runtime_site_packages(venv_root)
             if not runtime_site_packages.is_dir():
@@ -585,7 +605,7 @@ class UvProvider(BinProvider):
         """Create a managed uv virtualenv on first use when install_root is pinned."""
         assert self.install_root is not None
         target_root = root or self.install_root
-        venv_root = target_root / "venv"
+        venv_root = self._venv_root(target_root)
         venv_python = venv_root / "bin" / "python"
         # A Python launcher alone can still resolve to the base interpreter.
         has_config = (venv_root / "pyvenv.cfg").is_file()
@@ -607,8 +627,7 @@ class UvProvider(BinProvider):
                 return
         if has_config:
             # A restored venv can retain its files but lose the interpreter its
-            # symlink targets. It needs the same rebuild as an incompatible
-            # Python minor (whose compiled wheels cannot enter PYTHONPATH).
+            # symlink targets. Rebuild only the selected environment.
             # Check the venv marker independently of executable availability;
             # otherwise uv refuses to create over the broken environment. Only
             # remove a recognized venv, under the caller's installation lock,
@@ -670,12 +689,13 @@ class UvProvider(BinProvider):
         except KeyError:
             gid = os.getegid()
 
+        venv = self._venv_root(root)
         paths = [
             root.parent,
             root,
-            root / "venv",
-            root / "venv" / "bin",
-            root / "venv" / "lib",
+            venv,
+            venv / "bin",
+            venv / "lib",
         ]
         for path in paths:
             if not path.exists():
@@ -705,7 +725,7 @@ class UvProvider(BinProvider):
             except PermissionError:
                 pass
 
-        bin_dir = root / "venv" / "bin"
+        bin_dir = venv / "bin"
         if not bin_dir.is_dir():
             return
         for entrypoint in bin_dir.iterdir():
@@ -1002,7 +1022,7 @@ class UvProvider(BinProvider):
     def _clear_venv_site_packages_pycache(self) -> None:
         if self.install_root is None:
             return
-        for site_packages in ((self.install_root / "venv") / "lib").glob(
+        for site_packages in (self._venv_root(self.install_root) / "lib").glob(
             "python*/site-packages",
         ):
             for pycache_dir in site_packages.rglob("__pycache__"):
@@ -1097,7 +1117,7 @@ class UvProvider(BinProvider):
                 bin_name,
                 install_args,
             )
-            target_python = target_root / "venv" / "bin" / "python"
+            target_python = self._venv_root(target_root) / "bin" / "python"
             self._ensure_venv(target_root, no_cache=no_cache)
             if min_version:
                 tool_names = self.get_package_names(bin_name, install_args)
@@ -1199,7 +1219,7 @@ class UvProvider(BinProvider):
                 bin_name,
                 install_args,
             )
-            target_python = target_root / "venv" / "bin" / "python"
+            target_python = self._venv_root(target_root) / "bin" / "python"
             self._ensure_venv(target_root, no_cache=no_cache)
             # Do an explicit uninstall + install cycle instead of
             # ``uv pip install --upgrade --reinstall`` so the venv's
@@ -1301,8 +1321,7 @@ class UvProvider(BinProvider):
         ] or [bin_name]
         if self.install_root:
             target_python = (
-                self._managed_package_root(bin_name, install_args)
-                / "venv"
+                self._venv_root(self._managed_package_root(bin_name, install_args))
                 / "bin"
                 / "python"
             )

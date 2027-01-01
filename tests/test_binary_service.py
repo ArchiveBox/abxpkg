@@ -177,6 +177,9 @@ asyncio.run(main())
     assert second["found"] and "python3.14/site-packages" in second["pythonpath"]
     assert "python3.13/site-packages" not in second["pythonpath"]
     assert resolve(runtimes[1], "load") == second
+    # A running hook may still need the environment prepared at crawl setup.
+    # Installing for another interpreter must not remove it.
+    assert resolve(runtimes[0], "load") == first
 
 
 @pytest.mark.parametrize("absolute", [False, True])
@@ -1676,10 +1679,11 @@ def test_binary_service_reuses_exact_launcher_with_shared_target(tmp_path: Path)
     assert len(
         {
             binary_request_cache_key(
-                {"name": str(path)}, default_provider_names=["env"]
+                {"name": str(path)},
+                default_provider_names=["env"],
             )
             for path in launchers
-        }
+        },
     ) == len(launchers)
 
     async def run(launcher: Path) -> None:

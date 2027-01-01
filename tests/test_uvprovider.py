@@ -966,6 +966,19 @@ assert 'packaging.requirements' not in sys.modules
 
             assert provider.load_cached_binary("imagesize", foreign_module) is None
 
+            # A symlinked environment still has the same Python ABI boundary.
+            venv = install_root / "venv"
+            moved = venv.rename(Path(temp_dir) / "relocated")
+            venv.symlink_to(moved, target_is_directory=True)
+            assert not provider._managed_path_matches_runtime(
+                "imagesize",
+                foreign_module,
+            )
+            assert provider._managed_path_matches_runtime(
+                "imagesize",
+                installed.loaded_abspath,
+            )
+
     def test_explicit_venv_bin_dir_takes_precedence_over_existing_PATH_entries(
         self,
         test_machine,

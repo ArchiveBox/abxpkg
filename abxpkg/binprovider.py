@@ -1554,14 +1554,11 @@ class BinProvider(BaseModel):
         if derived_env_path is None or not derived_env_path.is_file():
             return
         cache = load_derived_cache(derived_env_path)
-        # The reader matches the selected launcher by path. Two virtualenvs
-        # can share an interpreter, so matching by realpath alone can save
-        # one launcher's execution plan under the other. The owning provider
-        # can also store the target of an env/bin projection. Peel only those
-        # aliases, stopping at the actual launcher.
-        selected_abspath = os.path.abspath(os.path.expanduser(abspath))
-        source_abspath = resolve_env_projection(selected_abspath)
-        resolved_abspath = os.path.realpath(selected_abspath)
+        # Either side can be an env/bin projection of the other. Resolve
+        # those links on both sides, preserving the venv path even when
+        # two Python environments share the same interpreter.
+        source_abspath = resolve_env_projection(abspath)
+        resolved_abspath = os.path.realpath(source_abspath)
 
         def record_matches(record: object) -> bool:
             if not isinstance(record, dict):
@@ -1572,11 +1569,6 @@ class BinProvider(BaseModel):
             if not isinstance(cached_abspath, str) or not isinstance(
                 raw_fingerprints,
                 list,
-            ):
-                return False
-            if os.path.abspath(os.path.expanduser(cached_abspath)) not in (
-                selected_abspath,
-                source_abspath,
             ):
                 return False
             requested_path = Path(str(bin_name)).expanduser()
@@ -1600,6 +1592,7 @@ class BinProvider(BaseModel):
             return (
                 typed_record.get("provider_name") == self.name
                 and cached_name_matches
+                and resolve_env_projection(cached_abspath) == source_abspath
                 and typed_record.get("resolved_provider_name") == exec_provider.name
                 and bool(fingerprint_paths)
                 and str(fingerprint_paths[0]) == resolved_abspath
