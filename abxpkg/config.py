@@ -1257,10 +1257,31 @@ def save_derived_cache(
 ) -> None:
     values = load_dotenv_values(dotenv_path)
     if cache:
+        # Every cold script reads the whole provider file. Distinct script
+        # paths and PATHs can survive fingerprint checks for months and made
+        # even a Python startup read 100 MB. Bound plans across interpreters,
+        # keeping each one's newest entries and all installed binary metadata.
+        records = dict(sorted(cache.items()))
+        groups = {
+            key: plans
+            for key, record in records.items()
+            if isinstance(record, dict)
+            and isinstance(plans := record.get("script_exec_plans"), dict)
+            and plans
+        }
+        total = sum(map(len, groups.values()))
+        if total > 1024:
+            for key, plans in groups.items():
+                keep = max(1, len(plans) * 512 // total)
+                record = cast(dict[str, object], records[key])
+                records[key] = {
+                    **record,
+                    "script_exec_plans": dict(list(plans.items())[-keep:]),
+                }
         # Keep provider lookup order deterministic, but preserve insertion
         # order inside script_exec_plans for eviction across processes.
         values[DERIVED_CACHE_KEY] = json.dumps(
-            dict(sorted(cache.items())),
+            records,
             separators=(",", ":"),
         )
     else:
