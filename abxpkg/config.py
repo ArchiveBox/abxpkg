@@ -1270,13 +1270,18 @@ def save_derived_cache(
             and plans
         }
         total = sum(map(len, groups.values()))
-        if total > 1024:
-            for key, plans in groups.items():
-                keep = max(1, len(plans) * 512 // total)
+        limit = 1024
+        if total > limit:
+            # Leave room for subsequent cold starts. Even a provider with
+            # thousands of one-script interpreters must fit the same budget.
+            remaining = limit
+            for key, plans in sorted(groups.items(), key=lambda item: -len(item[1])):
+                keep = min(remaining, max(1, len(plans) * (limit // 2) // total))
+                remaining -= keep
                 record = cast(dict[str, object], records[key])
                 records[key] = {
                     **record,
-                    "script_exec_plans": dict(list(plans.items())[-keep:]),
+                    "script_exec_plans": dict(list(plans.items())[len(plans) - keep :]),
                 }
         # Keep provider lookup order deterministic, but preserve insertion
         # order inside script_exec_plans for eviction across processes.

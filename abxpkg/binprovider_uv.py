@@ -534,17 +534,14 @@ class UvProvider(BinProvider):
     ) -> bool:
         resolved_abspath = abspath.expanduser().resolve(strict=False)
         for venv_root in self._managed_venv_roots(bin_name):
-            # A pinned path can name another Python's sibling environment.
-            try:
-                relative = resolved_abspath.relative_to(venv_root.parent.resolve())
-            except ValueError:
-                continue
-            if not relative.parts or relative.parts[0] != venv_root.name:
-                if (
-                    relative.parts
-                    and (venv_root.parent / relative.parts[0] / "pyvenv.cfg").is_file()
-                ):
-                    return False
+            # Compare real paths before checking siblings. The selected venv
+            # itself can be a symlink outside the package directory.
+            if not resolved_abspath.is_relative_to(venv_root.resolve()):
+                parent = venv_root.parent.resolve()
+                if resolved_abspath.is_relative_to(parent):
+                    parts = resolved_abspath.relative_to(parent).parts
+                    if parts and (parent / parts[0] / "pyvenv.cfg").is_file():
+                        return False
                 continue
             runtime_site_packages = self._runtime_site_packages(venv_root)
             if not runtime_site_packages.is_dir():
